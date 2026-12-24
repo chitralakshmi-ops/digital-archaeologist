@@ -13,6 +13,8 @@ class Config:
     HOST = os.getenv("FLASK_HOST", "127.0.0.1")
     PORT = int(os.getenv("FLASK_PORT", "5000"))
     CORS_ORIGINS = os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+    # Optional: raises the GitHub REST API rate limit. Never log or expose this value.
+    GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "").strip()
 
     @classmethod
     def cors_origins(cls) -> list[str]:
