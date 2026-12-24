@@ -21,26 +21,26 @@ from app.services.github_client import (
 from app.services.repo_url import RepoRef
 
 
-def _utc_now() -> str:
+def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _repo_path(repo_ref: RepoRef, suffix: str = "") -> str:
+def repo_path(repo_ref: RepoRef, suffix: str = "") -> str:
     owner = quote(repo_ref.owner, safe="")
     repo = quote(repo_ref.repo, safe="")
     return f"/repos/{owner}/{repo}{suffix}"
 
 
-def _source_url(repo_ref: RepoRef, suffix: str = "") -> str:
-    return f"https://api.github.com{_repo_path(repo_ref, suffix)}"
+def source_url(repo_ref: RepoRef, suffix: str = "") -> str:
+    return f"https://api.github.com{repo_path(repo_ref, suffix)}"
 
 
-def _is_fatal_optional_error(error: GitHubClientError) -> bool:
+def is_fatal_github_error(error: GitHubClientError) -> bool:
     """Rate limits, auth failures, and unsafe responses must stop the whole run."""
     return error.code in {"rate_limit", "auth_error", "unsafe_url", "unsafe_redirect"}
 
 
-def _unavailable_reason(error: GitHubClientError) -> str:
+def safe_unavailable_reason(error: GitHubClientError) -> str:
     """Map an error to a static, safe reason string (never includes error text)."""
     if isinstance(error, GitHubNotFoundError):
         return "not_found"
@@ -54,18 +54,18 @@ def _unavailable_reason(error: GitHubClientError) -> str:
 
 
 def _fetch_readme(client: GitHubClient, repo_ref: RepoRef, collected_at: str) -> dict[str, Any]:
-    source = _source_url(repo_ref, "/readme")
+    source = source_url(repo_ref, "/readme")
     result: dict[str, Any] = {
         "present": False,
         "source_api_url": source,
         "collected_at": collected_at,
     }
     try:
-        response = client.get(_repo_path(repo_ref, "/readme"))
+        response = client.get(repo_path(repo_ref, "/readme"))
     except GitHubClientError as error:
-        if _is_fatal_optional_error(error):
+        if is_fatal_github_error(error):
             raise
-        result["reason"] = _unavailable_reason(error)
+        result["reason"] = safe_unavailable_reason(error)
         return result
 
     data = response.data
@@ -91,18 +91,18 @@ def _fetch_readme(client: GitHubClient, repo_ref: RepoRef, collected_at: str) ->
 
 
 def _fetch_languages(client: GitHubClient, repo_ref: RepoRef, collected_at: str) -> dict[str, Any]:
-    source = _source_url(repo_ref, "/languages")
+    source = source_url(repo_ref, "/languages")
     result: dict[str, Any] = {
         "available": False,
         "source_api_url": source,
         "collected_at": collected_at,
     }
     try:
-        response = client.get(_repo_path(repo_ref, "/languages"))
+        response = client.get(repo_path(repo_ref, "/languages"))
     except GitHubClientError as error:
-        if _is_fatal_optional_error(error):
+        if is_fatal_github_error(error):
             raise
-        result["reason"] = _unavailable_reason(error)
+        result["reason"] = safe_unavailable_reason(error)
         return result
 
     data = response.data
@@ -126,10 +126,10 @@ def collect_core_evidence(
     fields.
     """
     client = client or GitHubClient()
-    collected_at = _utc_now()
-    repo_source = _source_url(repo_ref)
+    collected_at = utc_now()
+    repo_source = source_url(repo_ref)
 
-    response = client.get(_repo_path(repo_ref))
+    response = client.get(repo_path(repo_ref))
     raw = response.data
     if not isinstance(raw, dict):
         raise GitHubClientError(

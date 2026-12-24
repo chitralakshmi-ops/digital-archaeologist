@@ -87,14 +87,19 @@ def test_create_investigation_returns_raw_evidence(monkeypatch):
         "partial": False,
         "unavailable_sections": [],
         "note": "Raw observable GitHub data only.",
+        "activity": {},
     }
 
-    def fake_collect(repo_ref):
+    def fake_collect(repo_ref, *, client):
         assert repo_ref.owner == "psf"
         assert repo_ref.repo == "requests"
         return sample
 
+    def fake_activity(_repo_ref, *, client, default_branch=None):
+        return {"activity": {}, "sources": [], "unavailable_sections": [], "partial": False}
+
     monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_collect)
+    monkeypatch.setattr(investigations_api, "collect_activity_evidence", fake_activity)
     res = make_client().post(
         "/api/investigations",
         json={"url": "https://github.com/psf/requests"},
@@ -140,7 +145,7 @@ def test_create_investigation_rejects_bad_url():
     ],
 )
 def test_create_investigation_sanitizes_github_errors(monkeypatch, error, expected_status, expected_code):
-    def fake_collect(_repo_ref):
+    def fake_collect(_repo_ref, *, client):
         raise error
 
     monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_collect)
@@ -169,7 +174,7 @@ def test_rate_limit_error_includes_only_numeric_retry_after(monkeypatch):
         retry_after=30,
         details={"message": RAW_BODY_TEXT},
     )
-    def fake_collect(_repo_ref):
+    def fake_collect(_repo_ref, *, client):
         raise error
 
     monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_collect)
@@ -179,3 +184,91 @@ def test_rate_limit_error_includes_only_numeric_retry_after(monkeypatch):
     assert res.get_json()["error"]["details"] == {"retry_after": 30}
     assert SECRET not in res.get_data(as_text=True)
     assert RAW_BODY_TEXT not in res.get_data(as_text=True)
+
+
+# --- Milestone 3: activity wiring ---
+
+
+def _core_sample():
+    return {
+        "repository": {"owner": "psf", "repo": "requests", "default_branch": "main"},
+        "readme": {"present": False},
+        "languages": {"available": True},
+        "sources": ["https://api.github.com/repos/psf/requests"],
+        "partial": False,
+        "unavailable_sections": [],
+        "note": "Raw observable GitHub data only.",
+    }
+
+
+def test_create_investigation_merges_activity_and_shares_one_client(monkeypatch):
+    shared_client = object()
+    activity_sample = {
+        "activity": {"commits": {"status": "ok", "items": []}},
+        "sources": ["https://api.github.com/repos/psf/requests/commits?per_page=30"],
+        "unavailable_sections": ["activity.contributors"],
+        "partial": True,
+    }
+
+    def fake_github_client():
+        return shared_client
+
+    def fake_core(_repo_ref, *, client):
+        assert client is shared_client
+        return _core_sample()
+
+    def fake_activity(_repo_ref, *, client, default_branch=None):
+        assert client is shared_client
+        assert default_branch == "main"
+        return activity_sample
+
+    monkeypatch.setattr(investigations_api, "GitHubClient", fake_github_client)
+    monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_core)
+    monkeypatch.setattr(investigations_api, "collect_activity_evidence", fake_activity)
+
+    res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["activity"] == activity_sample["activity"]
+    assert body["sources"] == [
+        "https://api.github.com/repos/psf/requests",
+        "https://api.github.com/repos/psf/requests/commits?per_page=30",
+    ]
+    assert body["unavailable_sections"] == ["activity.contributors"]
+    assert body["partial"] is True
+    assert body["note"].startswith("Raw observable GitHub data only.")
+    for forbidden_key in ("findings", "roadmap", "score", "abandonment"):
+        assert forbidden_key not in res.get_data(as_text=True)
+
+
+@pytest.mark.parametrize(
+    "error, expected_status, expected_code",
+    [
+        (
+            GitHubRateLimitError(SECRET, status_code=403, reset_at=1700000000, details={"message": RAW_BODY_TEXT}),
+            429,
+            "github_rate_limit",
+        ),
+        (
+            GitHubClientError(SECRET, code="unsafe_redirect", details={"message": RAW_BODY_TEXT}),
+            502,
+            "github_unsafe_response",
+        ),
+    ],
+)
+def test_create_investigation_sanitizes_activity_fatal_errors(monkeypatch, error, expected_status, expected_code):
+    def fake_core(_repo_ref, *, client):
+        return _core_sample()
+
+    def fake_activity(_repo_ref, *, client, default_branch=None):
+        raise error
+
+    monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_core)
+    monkeypatch.setattr(investigations_api, "collect_activity_evidence", fake_activity)
+    res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
+
+    assert res.status_code == expected_status
+    assert res.get_json()["error"]["code"] == expected_code
+    text = res.get_data(as_text=True)
+    assert SECRET not in text
+    assert RAW_BODY_TEXT not in text

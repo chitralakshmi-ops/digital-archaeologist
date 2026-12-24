@@ -1,6 +1,8 @@
 from flask import Blueprint, jsonify, request
 
+from app.services.activity_collector import collect_activity_evidence
 from app.services.collector import collect_core_evidence
+from app.services.github_client import GitHubClient
 from app.services.repo_url import parse_github_repo_url
 
 bp = Blueprint("investigations", __name__)
@@ -91,4 +93,17 @@ def create_investigation():
         )
 
     assert repo_ref is not None
-    return jsonify(collect_core_evidence(repo_ref)), 200
+    client = GitHubClient()
+    core = collect_core_evidence(repo_ref, client=client)
+    activity = collect_activity_evidence(
+        repo_ref,
+        client=client,
+        default_branch=core["repository"].get("default_branch"),
+    )
+
+    result = dict(core)
+    result["activity"] = activity["activity"]
+    result["sources"] = core["sources"] + activity["sources"]
+    result["unavailable_sections"] = core["unavailable_sections"] + activity["unavailable_sections"]
+    result["partial"] = bool(result["unavailable_sections"])
+    return jsonify(result), 200
