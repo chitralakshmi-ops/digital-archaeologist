@@ -9,7 +9,8 @@ load_dotenv(ROOT_ENV)
 
 
 class Config:
-    DEBUG = os.getenv("FLASK_DEBUG", "1") == "1"
+    # Debug is opt-in for local development only; never enable outside local.
+    DEBUG = os.getenv("FLASK_DEBUG", "0") == "1"
     HOST = os.getenv("FLASK_HOST", "127.0.0.1")
     PORT = int(os.getenv("FLASK_PORT", "5000"))
     CORS_ORIGINS = os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")

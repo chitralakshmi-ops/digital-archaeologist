@@ -4,14 +4,14 @@ Evidence-backed investigation of inactive public GitHub repositories.
 
 Digital Archaeologist helps developers, students, maintainers, and indie builders assess whether an abandoned repository is worth reviving. It separates **verified facts**, **indicators**, and **assumptions**, and never fabricates repository history, intent, or issues.
 
-## Current status (Phase 1A)
+## Current status (Phase 1B Milestone 2)
 
-Phase 1A delivers a local React + Flask foundation with verified frontend-backend connectivity.
+Local React + Flask foundation and initial GitHub API evidence collection.
 
-- Frontend: React (Vite) + CSS
-- Backend: Python Flask REST API
-- Scope in this phase: app skeleton, health endpoint, URL validation endpoint, connectivity check
-- Not implemented yet: GitHub API ingestion (Phase 1B), analysis/reporting, database history, AWS deployment
+- Frontend: React (Vite) + CSS (Phase 1A connectivity only)
+- Backend: Python Flask REST API with a secure stdlib GitHub REST client
+- Implemented: health endpoint, URL validation endpoint, and `POST /api/investigations` returning raw observable repository metadata, README, and languages from the public GitHub API
+- Not implemented yet: commits/issues/PRs/tree ingestion, analysis/findings/roadmap, database history, frontend investigation UI, AWS deployment
 
 ## Local development
 
@@ -50,14 +50,17 @@ Frontend runs at `http://localhost:5173`.
 1. Open `http://localhost:5173`.
 2. The "API connection" panel should show the backend health status.
 3. Enter a public GitHub repository URL (for example `https://github.com/owner/repo`) and click **Check URL**.
-4. The backend validates/normalizes the URL and returns the parsed owner/repo. No GitHub API calls are made in Phase 1A.
+4. The backend validates/normalizes the URL and returns the parsed owner/repo. This check makes no GitHub API calls.
 
 You can also verify the backend directly:
 
 ```powershell
 curl http://127.0.0.1:5000/api/health
 curl -X POST http://127.0.0.1:5000/api/investigations/validate -H "Content-Type: application/json" -d "{\"url\":\"https://github.com/psf/requests\"}"
+curl -X POST http://127.0.0.1:5000/api/investigations -H "Content-Type: application/json" -d "{\"url\":\"https://github.com/psf/requests\"}"
 ```
+
+`POST /api/investigations` returns raw GitHub evidence only (no scores, findings, or claims about why work stopped). Flask debug mode is disabled by default; set `FLASK_DEBUG=1` only for local debugging.
 
 ## Project structure
 

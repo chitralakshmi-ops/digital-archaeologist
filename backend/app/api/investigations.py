@@ -1,5 +1,6 @@
 from flask import Blueprint, jsonify, request
 
+from app.services.collector import collect_core_evidence
 from app.services.repo_url import parse_github_repo_url
 
 bp = Blueprint("investigations", __name__)
@@ -52,3 +53,42 @@ def validate_investigation_target():
             "note": "Validation only. No repository data was fetched and no claims were made.",
         }
     )
+
+
+@bp.post("/investigations")
+def create_investigation():
+    """Phase 1B Milestone 2: collect raw observable GitHub evidence.
+
+    GitHubClientError is handled centrally by the app error handler, which
+    returns a fixed, sanitized JSON error without leaking tokens or bodies.
+    """
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return (
+            jsonify(
+                {
+                    "error": {
+                        "code": "invalid_json",
+                        "message": "Request body must be a JSON object with a 'url' field.",
+                    }
+                }
+            ),
+            400,
+        )
+
+    repo_ref, error = parse_github_repo_url(payload.get("url"))
+    if error:
+        return (
+            jsonify(
+                {
+                    "error": {
+                        "code": "invalid_repo_url",
+                        "message": error,
+                    }
+                }
+            ),
+            400,
+        )
+
+    assert repo_ref is not None
+    return jsonify(collect_core_evidence(repo_ref)), 200

@@ -1,10 +1,38 @@
+import importlib
+
+import pytest
+
 from app import create_app
+from app import config as config_module
+from app.api import investigations as investigations_api
+from app.services.github_client import (
+    GitHubClientError,
+    GitHubNotFoundError,
+    GitHubRateLimitError,
+    GitHubServerError,
+    GitHubTimeoutError,
+)
+
+SECRET = "ghp_secret_do_not_leak"
+RAW_BODY_TEXT = "raw response body secret"
 
 
 def make_client():
     app = create_app()
     app.config.update(TESTING=True)
     return app.test_client()
+
+
+def test_debug_disabled_by_default(monkeypatch):
+    original_debug = config_module.Config.DEBUG
+    monkeypatch.delenv("FLASK_DEBUG", raising=False)
+    loaded = importlib.reload(config_module)
+    try:
+        assert loaded.Config.DEBUG is False
+    finally:
+        # Restore the original env-dependent value after removing FLASK_DEBUG.
+        monkeypatch.setenv("FLASK_DEBUG", "1" if original_debug else "0")
+        importlib.reload(config_module)
 
 
 def test_health_endpoint():
@@ -28,6 +56,7 @@ def test_validate_endpoint_accepts_repo_url():
     assert body["owner"] == "psf"
     assert body["repo"] == "requests"
     assert body["normalized_url"] == "https://github.com/psf/requests"
+    assert body["next_phase"] == "1B will fetch observable repository data from the GitHub REST API."
 
 
 def test_validate_endpoint_rejects_bad_url():
@@ -44,3 +73,109 @@ def test_validate_endpoint_rejects_non_json():
     assert res.status_code == 400
     body = res.get_json()
     assert body["error"]["code"] == "invalid_json"
+
+
+# --- POST /api/investigations ---
+
+
+def test_create_investigation_returns_raw_evidence(monkeypatch):
+    sample = {
+        "repository": {"owner": "psf", "repo": "requests", "url": "https://github.com/psf/requests"},
+        "readme": {"present": True, "content": "# Requests"},
+        "languages": {"available": True, "bytes_by_language": {"Python": 100}},
+        "sources": ["https://api.github.com/repos/psf/requests"],
+        "partial": False,
+        "unavailable_sections": [],
+        "note": "Raw observable GitHub data only.",
+    }
+
+    def fake_collect(repo_ref):
+        assert repo_ref.owner == "psf"
+        assert repo_ref.repo == "requests"
+        return sample
+
+    monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_collect)
+    res = make_client().post(
+        "/api/investigations",
+        json={"url": "https://github.com/psf/requests"},
+    )
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body == sample
+    for forbidden_key in ("findings", "roadmap", "score", "health_score"):
+        assert forbidden_key not in body
+
+
+def test_create_investigation_rejects_invalid_json():
+    res = make_client().post("/api/investigations", data="oops")
+    assert res.status_code == 400
+    assert res.get_json()["error"]["code"] == "invalid_json"
+
+
+def test_create_investigation_rejects_bad_url():
+    res = make_client().post("/api/investigations", json={"url": "https://gitlab.com/psf/requests"})
+    assert res.status_code == 400
+    assert res.get_json()["error"]["code"] == "invalid_repo_url"
+
+
+@pytest.mark.parametrize(
+    "error, expected_status, expected_code",
+    [
+        (GitHubNotFoundError(SECRET, details={"message": RAW_BODY_TEXT}), 404, "repository_not_found"),
+        (
+            GitHubRateLimitError(SECRET, status_code=429, reset_at=1700000000, details={"message": RAW_BODY_TEXT}),
+            429,
+            "github_rate_limit",
+        ),
+        (GitHubClientError(SECRET, code="auth_error", details={"message": RAW_BODY_TEXT}), 502, "github_auth_error"),
+        (GitHubClientError(SECRET, code="forbidden", details={"message": RAW_BODY_TEXT}), 403, "github_forbidden"),
+        (GitHubClientError(SECRET, code="unsafe_redirect", details={"message": RAW_BODY_TEXT}), 502, "github_unsafe_response"),
+        (GitHubClientError(SECRET, code="unsafe_url", details={"message": RAW_BODY_TEXT}), 502, "github_unsafe_response"),
+        (GitHubClientError(SECRET, code="invalid_response", details={"message": RAW_BODY_TEXT}), 502, "github_invalid_response"),
+        (GitHubClientError(SECRET, code="unexpected_response", details={"message": RAW_BODY_TEXT}), 502, "github_invalid_response"),
+        (GitHubTimeoutError(SECRET, details={"message": RAW_BODY_TEXT}), 504, "github_timeout"),
+        (GitHubServerError(SECRET, status_code=503, details={"message": RAW_BODY_TEXT}), 502, "github_unavailable"),
+        (GitHubClientError(SECRET, code="network_error", details={"message": RAW_BODY_TEXT}), 502, "github_unavailable"),
+        (GitHubClientError(SECRET, details={"message": RAW_BODY_TEXT}), 502, "github_unavailable"),
+    ],
+)
+def test_create_investigation_sanitizes_github_errors(monkeypatch, error, expected_status, expected_code):
+    def fake_collect(_repo_ref):
+        raise error
+
+    monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_collect)
+    res = make_client().post(
+        "/api/investigations",
+        json={"url": "https://github.com/psf/requests"},
+    )
+    assert res.status_code == expected_status
+    body = res.get_json()
+    assert body["error"]["code"] == expected_code
+    assert body["error"]["message"]
+    text = res.get_data(as_text=True)
+    assert SECRET not in text
+    assert RAW_BODY_TEXT not in text
+    assert "Bearer" not in text
+    assert "Authorization" not in text
+
+    if expected_code == "github_rate_limit":
+        assert body["error"]["details"] == {"reset_at": 1700000000}
+
+
+def test_rate_limit_error_includes_only_numeric_retry_after(monkeypatch):
+    error = GitHubRateLimitError(
+        SECRET,
+        status_code=429,
+        retry_after=30,
+        details={"message": RAW_BODY_TEXT},
+    )
+    def fake_collect(_repo_ref):
+        raise error
+
+    monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_collect)
+    res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
+
+    assert res.status_code == 429
+    assert res.get_json()["error"]["details"] == {"retry_after": 30}
+    assert SECRET not in res.get_data(as_text=True)
+    assert RAW_BODY_TEXT not in res.get_data(as_text=True)
