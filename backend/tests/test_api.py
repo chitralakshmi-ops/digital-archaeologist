@@ -1,3 +1,4 @@
+import copy
 import importlib
 
 import pytest
@@ -106,7 +107,9 @@ def test_create_investigation_returns_raw_evidence(monkeypatch):
     )
     assert res.status_code == 200
     body = res.get_json()
+    assessment = body.pop("assessment")
     assert body == sample
+    assert set(assessment) == {"collected_at", "facts", "indicators", "assumptions", "limitations", "summary"}
     for forbidden_key in ("findings", "roadmap", "score", "health_score"):
         assert forbidden_key not in body
 
@@ -269,6 +272,61 @@ def test_create_investigation_sanitizes_activity_fatal_errors(monkeypatch, error
 
     assert res.status_code == expected_status
     assert res.get_json()["error"]["code"] == expected_code
+    assert "assessment" not in res.get_json()
     text = res.get_data(as_text=True)
     assert SECRET not in text
     assert RAW_BODY_TEXT not in text
+
+
+# --- Milestone 4A: additive assessment wiring ---
+
+
+def test_create_investigation_adds_deterministic_assessment_without_mutating_evidence(monkeypatch):
+    sample = {
+        "repository": {
+            "owner": "psf", "repo": "requests", "default_branch": "main",
+            "archived": True, "disabled": False, "pushed_at": "2024-04-01T00:00:00Z",
+            "license": {"name": "Apache License 2.0", "spdx_id": "Apache-2.0"},
+            "collected_at": "2024-05-01T00:00:00+00:00",
+            "source_api_url": "https://api.github.com/repos/psf/requests",
+        },
+        "readme": {"present": True, "source_api_url": "https://api.github.com/repos/psf/requests/readme"},
+        "languages": {"available": True, "source_api_url": "https://api.github.com/repos/psf/requests/languages"},
+        "sources": [
+            "https://api.github.com/repos/psf/requests",
+            "https://api.github.com/repos/psf/requests/readme",
+            "https://api.github.com/repos/psf/requests/languages",
+        ],
+        "partial": False,
+        "unavailable_sections": [],
+        "note": "Raw observable GitHub data only.",
+        "activity": {},
+    }
+    raw_before = copy.deepcopy(sample)
+
+    def fake_collect(repo_ref, *, client):
+        return sample
+
+    def fake_activity(_repo_ref, *, client, default_branch=None):
+        return {"activity": {}, "sources": [], "unavailable_sections": [], "partial": False}
+
+    monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_collect)
+    monkeypatch.setattr(investigations_api, "collect_activity_evidence", fake_activity)
+    res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
+    assert res.status_code == 200
+    body = res.get_json()
+    assessment = body["assessment"]
+
+    assert assessment["collected_at"] == "2024-05-01T00:00:00+00:00"
+    assert [item["id"] for item in assessment["indicators"]] == [
+        "archived_status", "disabled_status", "reported_push_timestamp", "readme_present", "license_metadata",
+    ]
+    assert assessment["summary"]["indicator_ids"] == [
+        item["id"] for item in assessment["indicators"]
+    ]
+    assert len(assessment["assumptions"]) == 5
+    assert sample == raw_before
+    assert body["repository"] == raw_before["repository"]
+    assert body["readme"] == raw_before["readme"]
+    assert body["languages"] == raw_before["languages"]
+    assert body["sources"] == raw_before["sources"]

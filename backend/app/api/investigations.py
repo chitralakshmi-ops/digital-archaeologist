@@ -1,6 +1,7 @@
 from flask import Blueprint, jsonify, request
 
 from app.services.activity_collector import collect_activity_evidence
+from app.services.assessment import build_assessment
 from app.services.collector import collect_core_evidence
 from app.services.github_client import GitHubClient
 from app.services.repo_url import parse_github_repo_url
@@ -106,4 +107,5 @@ def create_investigation():
     result["sources"] = core["sources"] + activity["sources"]
     result["unavailable_sections"] = core["unavailable_sections"] + activity["unavailable_sections"]
     result["partial"] = bool(result["unavailable_sections"])
+    result["assessment"] = build_assessment(result)
     return jsonify(result), 200
