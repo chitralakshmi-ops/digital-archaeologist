@@ -5,9 +5,9 @@ Config and sent in the Authorization header only. It is never logged, printed,
 or included in exception messages. Redirects and pagination links are restricted
 to HTTPS on api.github.com so the token cannot be sent elsewhere.
 
-This client is a foundation for later ingestion work: it handles requests,
-HTTP errors, rate limits, timeouts, and pagination, but does not yet collect
-or analyze repository data.
+It handles requests, HTTP errors, rate limits, timeouts, and pagination;
+collection lives in collector.py and activity_collector.py, and interpretation
+lives in assessment.py.
 """
 
 from __future__ import annotations

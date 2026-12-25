@@ -52,7 +52,7 @@ def validate_investigation_target():
             "normalized_url": repo_ref.url,
             "owner": repo_ref.owner,
             "repo": repo_ref.repo,
-            "next_phase": "1B will fetch observable repository data from the GitHub REST API.",
+            "next_phase": "Choose Investigate repository to collect bounded public GitHub evidence and view the qualitative assessment.",
             "note": "Validation only. No repository data was fetched and no claims were made.",
         }
     )

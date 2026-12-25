@@ -186,5 +186,5 @@ def collect_core_evidence(
         "sources": [repo_source, readme["source_api_url"], languages["source_api_url"]],
         "partial": bool(unavailable_sections),
         "unavailable_sections": unavailable_sections,
-        "note": "Raw observable GitHub data only. No analysis, findings, or claims about why work stopped.",
+        "note": "Raw observable GitHub data only. No analysis is embedded in these raw fields; the additive assessment interprets this evidence separately with facts, indicators, assumptions, and limitations.",
     }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import AssessmentView from "./components/AssessmentView.jsx";
+import { investigationTarget, isSameInvestigationTarget } from "./components/assessmentData.js";
 import { API_BASE_URL, ApiError, createInvestigation, getHealth, validateRepoUrl } from "./services/api.js";
 
 const EXAMPLE_URL = "https://github.com/psf/requests";
@@ -65,6 +66,18 @@ export default function App() {
       setInvestigation({ status: "error", data: null, error: message });
     }
   }
+
+  const reportTarget = investigation.status === "ok" ? investigationTarget(investigation.data) : null;
+  const reportTargetName =
+    reportTarget && reportTarget.owner && reportTarget.repo
+      ? `${reportTarget.owner}/${reportTarget.repo}`
+      : "";
+  const showsDifferentTarget = Boolean(
+    investigation.status === "ok" &&
+      investigation.data &&
+      url.trim() &&
+      !isSameInvestigationTarget(url, investigation.data)
+  );
 
   return (
     <div className="app">
@@ -136,8 +149,8 @@ export default function App() {
                 <div className="placeholder">
                   <p className="placeholder-label">Awaiting target</p>
                   <p>
-                    The backend will normalize the URL and return the parsed owner/repo. It will not
-                    contact GitHub or make claims about repository status in this phase.
+                    The backend normalizes the URL and returns the parsed owner/repo. It does not
+                    contact GitHub; use Investigate repository below to collect evidence.
                   </p>
                 </div>
               )}
@@ -236,7 +249,17 @@ export default function App() {
                 )}
 
                 {investigation.status === "ok" && investigation.data && (
-                  <AssessmentView evidence={investigation.data} />
+                  <>
+                    {showsDifferentTarget && (
+                      <p className="result-note assessment-stale-note">
+                        <span className="note-mark">Different URL:</span> The URL above differs from
+                        the investigated repository shown below
+                        {reportTargetName ? ` (${reportTargetName})` : ""}. Run "Investigate
+                        repository" to investigate the new URL.
+                      </p>
+                    )}
+                    <AssessmentView evidence={investigation.data} />
+                  </>
                 )}
               </div>
             </div>

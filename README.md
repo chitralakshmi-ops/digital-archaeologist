@@ -2,9 +2,9 @@
 
 Evidence-backed investigation of inactive public GitHub repositories.
 
-Digital Archaeologist helps developers, students, maintainers, and indie builders assess whether an abandoned repository is worth reviving. It separates **verified facts**, **indicators**, and **assumptions**, and never fabricates repository history, intent, or issues.
+Digital Archaeologist helps developers, students, maintainers, and indie builders investigate inactive public GitHub repositories through bounded, observable evidence so they can assess revival feasibility themselves. It separates **verified facts**, **indicators**, **assumptions**, and **limitations**, and never fabricates repository history, intent, or issues — it does not issue a final recommendation, an abandonment verdict, or a revival score.
 
-## Current status (Milestone 4A complete; 4B frontend integration)
+## Current status (Milestones 4A–4B complete; 4C report clarity in progress)
 
 Local React + Flask application with bounded GitHub evidence collection, qualitative assessment, and a frontend investigation view.
 

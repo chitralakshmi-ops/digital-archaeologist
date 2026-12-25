@@ -32,7 +32,12 @@ function render(evidence) {
 const EVIDENCE = {
   partial: true,
   unavailable_sections: ["readme"],
-  repository: { owner: "psf", repo: "requests", archived: false },
+  repository: {
+    owner: "psf",
+    repo: "requests",
+    url: "https://github.com/psf/requests",
+    archived: false,
+  },
   assessment: {
     collected_at: "2026-12-25T00:00:00+00:00",
     summary: {
@@ -148,4 +153,53 @@ test("handles missing assessment gracefully without adding claims", () => {
   assert.match(html, /0 emitted/);
   assert.doesNotMatch(html, /Partial collection:/);
   assert.match(html, /<details class="assessment-raw">/);
+});
+
+test("renders response-derived repository identity, safe canonical link, and collection timestamp", () => {
+  const html = render(EVIDENCE);
+  assert.match(html, /Investigated repository/);
+  assert.match(html, /<code class="assessment-target-name">psf\/requests<\/code>/);
+  assert.match(
+    html,
+    /<a href="https:\/\/github\.com\/psf\/requests" target="_blank" rel="noreferrer">https:\/\/github\.com\/psf\/requests<\/a>/
+  );
+  assert.match(html, /Collected at: <code>2026-12-25T00:00:00\+00:00<\/code>/);
+});
+
+test("renders unsafe or unusual target URLs as plain text, never clickable links", () => {
+  for (const unsafeUrl of ["HTTPS://github.com/psf/requests//", "javascript:alert(1)"]) {
+    const html = render({
+      repository: { owner: "psf", repo: "requests", url: unsafeUrl },
+      assessment: {},
+    });
+    assert.match(html, /<code class="assessment-target-name">psf\/requests<\/code>/);
+    assert.doesNotMatch(html, /<a href="HTTPS:|<a href="javascript:/);
+    assert.match(html, /class="mono">/);
+  }
+});
+
+test("renders no invented target identity when repository data is missing", () => {
+  const html = render({ assessment: {} });
+  assert.doesNotMatch(html, /Investigated repository/);
+  assert.doesNotMatch(html, /assessment-target/);
+});
+
+test("renders a compact reading guide for tags, field paths, API links, and collection bounds", () => {
+  const html = render(EVIDENCE);
+  assert.match(html, /How to read this report/);
+  assert.match(html, /etag etag-fact/);
+  assert.match(html, /etag etag-indicator/);
+  assert.match(html, /etag etag-assumption/);
+  assert.match(html, /etag etag-limitation/);
+  assert.match(html, /<code>\[\]<\/code> = items in a list/);
+  assert.match(html, /<code>api\.github\.com<\/code> response/);
+  assert.match(html, /2 pages × 30 items per section/);
+});
+
+test("does not display the partial_investigation statement twice", () => {
+  const html = render(EVIDENCE);
+  const statement = "This investigation is marked partial; some sections could not be fully collected: readme";
+  assert.equal(html.split(statement).length - 1, 1);
+  assert.match(html, /Partial collection:/);
+  assert.match(html, /Limitations<\/h3>/);
 });

@@ -12,7 +12,7 @@ def health():
         {
             "status": "ok",
             "service": "digital-archaeologist-api",
-            "phase": "1A-foundation",
+            "phase": "investigation-ready",
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
     )

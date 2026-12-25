@@ -57,7 +57,7 @@ def test_validate_endpoint_accepts_repo_url():
     assert body["owner"] == "psf"
     assert body["repo"] == "requests"
     assert body["normalized_url"] == "https://github.com/psf/requests"
-    assert body["next_phase"] == "1B will fetch observable repository data from the GitHub REST API."
+    assert body["next_phase"] == "Choose Investigate repository to collect bounded public GitHub evidence and view the qualitative assessment."
 
 
 def test_validate_endpoint_rejects_bad_url():
@@ -200,7 +200,7 @@ def _core_sample():
         "sources": ["https://api.github.com/repos/psf/requests"],
         "partial": False,
         "unavailable_sections": [],
-        "note": "Raw observable GitHub data only.",
+        "note": "Raw observable GitHub data only. No analysis is embedded in these raw fields; the additive assessment interprets this evidence separately with facts, indicators, assumptions, and limitations.",
     }
 
 
@@ -240,6 +240,7 @@ def test_create_investigation_merges_activity_and_shares_one_client(monkeypatch)
     assert body["unavailable_sections"] == ["activity.contributors"]
     assert body["partial"] is True
     assert body["note"].startswith("Raw observable GitHub data only.")
+    assert "additive assessment" in body["note"]
     for forbidden_key in ("findings", "roadmap", "score", "abandonment"):
         assert forbidden_key not in res.get_data(as_text=True)
 

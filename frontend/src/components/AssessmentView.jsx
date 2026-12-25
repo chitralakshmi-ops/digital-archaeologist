@@ -1,10 +1,13 @@
 import {
+  investigationTarget,
+  isSafeRepoUrl,
   isSafeSourceUrl,
   partialNotice,
   rawEvidence,
   safeList,
   safeRefs,
   safeText,
+  visibleLimitations,
 } from "./assessmentData.js";
 
 const TAG_LABELS = {
@@ -127,26 +130,68 @@ export default function AssessmentView({ evidence }) {
   const summary = assessment.summary && typeof assessment.summary === "object" ? assessment.summary : {};
   const summaryStatement = safeText(summary.statement);
   const indicatorIds = safeList(summary.indicator_ids).map(safeText).filter(Boolean);
-  const collectedAt = safeText(assessment.collected_at);
+  const target = investigationTarget(evidence);
+  const targetName = target.owner && target.repo ? `${target.owner}/${target.repo}` : "";
   const notice = partialNotice(evidence);
+  const showPartialNotice = notice.partial || notice.sections.length > 0;
 
   const facts = safeList(assessment.facts);
   const indicators = safeList(assessment.indicators);
   const assumptions = safeList(assessment.assumptions);
-  const limitations = safeList(assessment.limitations);
+  const limitations = visibleLimitations(assessment.limitations, showPartialNotice);
 
   return (
     <div className="assessment">
       <div className="assessment-head">
         <p className="result-label">Evidence-backed assessment</p>
-        {collectedAt ? (
+        {target.collectedAt ? (
           <span className="assessment-meta">
-            Collected at: <code>{collectedAt}</code>
+            Collected at: <code>{target.collectedAt}</code>
           </span>
         ) : null}
       </div>
 
-      {(notice.partial || notice.sections.length > 0) && (
+      {targetName || target.url ? (
+        <div className="assessment-target">
+          <span className="assessment-target-label">Investigated repository</span>
+          {targetName ? <code className="assessment-target-name">{targetName}</code> : null}
+          {target.url ? (
+            <>
+              <span className="assessment-target-sep" aria-hidden="true"> · </span>
+              {isSafeRepoUrl(target.url) ? (
+                <a href={target.url} target="_blank" rel="noreferrer">
+                  {target.url}
+                </a>
+              ) : (
+                <span className="mono">{target.url}</span>
+              )}
+            </>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="assessment-legend">
+        <p className="assessment-legend-title">How to read this report</p>
+        <ul>
+          <li>
+            <CategoryTag type="fact" /> Directly observed GitHub field.
+          </li>
+          <li>
+            <CategoryTag type="indicator" /> One cautious interpretation, cited to exact fields.
+          </li>
+          <li>
+            <CategoryTag type="assumption" /> <CategoryTag type="limitation" /> What this evidence
+            cannot establish or could not cover.
+          </li>
+          <li>
+            References show a field path (<code>[]</code> = items in a list) and link to the{" "}
+            <code>api.github.com</code> response. Activity collection is bounded to 2 pages × 30
+            items per section.
+          </li>
+        </ul>
+      </div>
+
+      {showPartialNotice && (
         <div className="assessment-notice">
           {notice.statement ? (
             <p className="assessment-notice-text">
