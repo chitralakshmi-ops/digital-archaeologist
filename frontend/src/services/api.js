@@ -1,4 +1,4 @@
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:5000").replace(/\/$/, "");
+const API_BASE_URL = ((import.meta.env?.VITE_API_BASE_URL) || "http://127.0.0.1:5000").replace(/\/$/, "");
 
 class ApiError extends Error {
   constructor(message, { status = null, code = null, details = null } = {}) {
@@ -45,6 +45,13 @@ export async function getHealth() {
 
 export async function validateRepoUrl(url) {
   return request("/api/investigations/validate", {
+    method: "POST",
+    body: JSON.stringify({ url }),
+  });
+}
+
+export async function createInvestigation(url) {
+  return request("/api/investigations", {
     method: "POST",
     body: JSON.stringify({ url }),
   });

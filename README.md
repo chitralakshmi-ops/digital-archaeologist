@@ -4,14 +4,14 @@ Evidence-backed investigation of inactive public GitHub repositories.
 
 Digital Archaeologist helps developers, students, maintainers, and indie builders assess whether an abandoned repository is worth reviving. It separates **verified facts**, **indicators**, and **assumptions**, and never fabricates repository history, intent, or issues.
 
-## Current status (Phase 1B Milestone 2)
+## Current status (Milestone 4A complete; 4B frontend integration)
 
-Local React + Flask foundation and initial GitHub API evidence collection.
+Local React + Flask application with bounded GitHub evidence collection, qualitative assessment, and a frontend investigation view.
 
-- Frontend: React (Vite) + CSS (Phase 1A connectivity only)
+- Frontend: React (Vite) + CSS with health check, URL validation, an "Investigate repository" action, and a view of the evidence-backed assessment
 - Backend: Python Flask REST API with a secure stdlib GitHub REST client
-- Implemented: health endpoint, URL validation endpoint, and `POST /api/investigations` returning raw observable repository metadata, README, and languages from the public GitHub API
-- Not implemented yet: commits/issues/PRs/tree ingestion, analysis/findings/roadmap, database history, frontend investigation UI, AWS deployment
+- Implemented: health endpoint, URL validation endpoint, and `POST /api/investigations` returning bounded raw observable evidence (repository metadata, README, languages, commits, issues, pull requests, contributors, releases, tags, rate-limit snapshot) plus an additive qualitative `assessment` with verified facts, indicators, assumptions, limitations, and exact field-level evidence references (rules in `docs/assessment-rules.md`)
+- Not implemented yet: database history, AWS deployment
 
 ## Local development
 
@@ -48,9 +48,10 @@ Frontend runs at `http://localhost:5173`.
 ## Verify connectivity
 
 1. Open `http://localhost:5173`.
-2. The "API connection" panel should show the backend health status.
-3. Enter a public GitHub repository URL (for example `https://github.com/owner/repo`) and click **Check URL**.
+2. The "Local connection" panel should show the backend health status.
+3. Enter a public GitHub repository URL (for example `https://github.com/psf/requests`) and click **Check URL**.
 4. The backend validates/normalizes the URL and returns the parsed owner/repo. This check makes no GitHub API calls.
+5. Click **Investigate repository** to collect bounded public GitHub evidence through `POST /api/investigations` and display the separated facts, indicators, assumptions, limitations, and source references (raw evidence stays collapsed).
 
 You can also verify the backend directly:
 
@@ -60,7 +61,7 @@ curl -X POST http://127.0.0.1:5000/api/investigations/validate -H "Content-Type:
 curl -X POST http://127.0.0.1:5000/api/investigations -H "Content-Type: application/json" -d "{\"url\":\"https://github.com/psf/requests\"}"
 ```
 
-`POST /api/investigations` returns raw GitHub evidence only (no scores, findings, or claims about why work stopped). Flask debug mode is disabled by default; set `FLASK_DEBUG=1` only for local debugging.
+`POST /api/investigations` returns bounded raw GitHub evidence plus an additive `assessment` object derived only from that evidence (facts, indicators, assumptions, limitations, summary, and field-level `evidence_refs`). It produces no scores, rankings, verdicts, or claims about why work stopped. Flask debug mode is disabled by default; set `FLASK_DEBUG=1` only for local debugging.
 
 ## Project structure
 
@@ -68,7 +69,7 @@ curl -X POST http://127.0.0.1:5000/api/investigations -H "Content-Type: applicat
 digital-archaeologist/
   backend/    # Flask REST API
   frontend/   # React UI
-  docs/       # Planning and (later) evidence/rule docs
+  docs/       # Assessment rules
   .env.example
 ```
 

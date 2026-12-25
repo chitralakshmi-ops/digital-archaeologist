@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { API_BASE_URL, getHealth, validateRepoUrl } from "./services/api.js";
+import AssessmentView from "./components/AssessmentView.jsx";
+import { API_BASE_URL, ApiError, createInvestigation, getHealth, validateRepoUrl } from "./services/api.js";
 
 const EXAMPLE_URL = "https://github.com/psf/requests";
 
@@ -22,6 +23,7 @@ export default function App() {
   const [health, setHealth] = useState({ status: "checking", data: null, error: null });
   const [url, setUrl] = useState("");
   const [validation, setValidation] = useState({ status: "idle", data: null, error: null });
+  const [investigation, setInvestigation] = useState({ status: "idle", data: null, error: null });
 
   useEffect(() => {
     let active = true;
@@ -48,6 +50,22 @@ export default function App() {
     }
   }
 
+  async function handleInvestigate(event) {
+    event.preventDefault();
+    if (investigation.status === "loading") {
+      return;
+    }
+    setInvestigation({ status: "loading", data: null, error: null });
+    try {
+      const data = await createInvestigation(url);
+      setInvestigation({ status: "ok", data, error: null });
+    } catch (err) {
+      const message =
+        err instanceof ApiError ? err.message : "Could not reach the backend API.";
+      setInvestigation({ status: "error", data: null, error: message });
+    }
+  }
+
   return (
     <div className="app">
       <div className="frame">
@@ -67,8 +85,8 @@ export default function App() {
             </div>
             <div className="phase-stamp" aria-label="Current phase">
               <span className="phase-stamp-top">Milestone</span>
-              <span className="phase-stamp-main">Phase 1A</span>
-              <span className="phase-stamp-sub">Foundation</span>
+              <span className="phase-stamp-main">4B</span>
+              <span className="phase-stamp-sub">UI integration</span>
             </div>
           </div>
         </header>
@@ -79,8 +97,9 @@ export default function App() {
               <p className="panel-index">01 / Investigation target</p>
               <h2>Examine a repository</h2>
               <p className="panel-note">
-                Enter a public GitHub repository URL. This phase validates the URL and confirms
-                frontend-backend connectivity. GitHub data ingestion begins in Phase 1B.
+                Enter a public GitHub repository URL. Check URL validates the format without
+                contacting GitHub; Investigate repository collects bounded public GitHub evidence
+                and displays the qualitative assessment.
               </p>
             </div>
 
@@ -172,6 +191,55 @@ export default function App() {
                 </div>
               )}
             </div>
+
+            <div className="assessment-run">
+              <p className="panel-index">Evidence-backed investigation</p>
+              <form className="investigate-form" onSubmit={handleInvestigate}>
+                <div className="input-row">
+                  <button
+                    type="submit"
+                    className="btn-primary"
+                    disabled={investigation.status === "loading"}
+                  >
+                    {investigation.status === "loading" ? "Investigating..." : "Investigate repository"}
+                  </button>
+                </div>
+                <p className="help">
+                  Runs <code>POST /api/investigations</code> for the URL above, then displays the
+                  evidence-backed assessment with its source references and limitations.
+                </p>
+              </form>
+
+              <div className="result-area" aria-live="polite">
+                {investigation.status === "idle" && (
+                  <div className="placeholder">
+                    <p className="placeholder-label">No investigation yet</p>
+                    <p>
+                      Enter a public repository URL above and choose "Investigate repository" to
+                      collect bounded GitHub evidence and view the qualitative assessment.
+                    </p>
+                  </div>
+                )}
+
+                {investigation.status === "loading" && (
+                  <div className="placeholder">
+                    <p className="placeholder-label">Collecting evidence</p>
+                    <p>Requesting bounded public GitHub data through the backend...</p>
+                  </div>
+                )}
+
+                {investigation.status === "error" && (
+                  <div className="result result-error">
+                    <p className="result-label">Investigation error</p>
+                    <p className="result-message">{investigation.error}</p>
+                  </div>
+                )}
+
+                {investigation.status === "ok" && investigation.data && (
+                  <AssessmentView evidence={investigation.data} />
+                )}
+              </div>
+            </div>
           </section>
 
           <aside className="panel panel-secondary">
@@ -230,7 +298,7 @@ export default function App() {
         <footer className="footer">
           <span>Digital Archaeologist</span>
           <span className="footer-sep" aria-hidden="true">/</span>
-          <span className="mono">Phase 1A: React + Flask foundation</span>
+          <span className="mono">Milestone 4B: Evidence-backed assessment UI</span>
           <span className="footer-sep" aria-hidden="true">/</span>
           <span>Local development</span>
         </footer>
