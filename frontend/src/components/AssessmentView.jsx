@@ -9,6 +9,7 @@ import {
   safeText,
   visibleLimitations,
 } from "./assessmentData.js";
+import LineageView from "./LineageView.jsx";
 
 const TAG_LABELS = {
   fact: "Verified fact",
@@ -236,6 +237,8 @@ export default function AssessmentView({ evidence }) {
           ) : null}
         </section>
       ) : null}
+
+      <LineageView evidence={evidence} />
 
       <AssessmentSection title="Verified facts" tagType="fact" items={facts} />
       <AssessmentSection title="Indicators" tagType="indicator" items={indicators} />

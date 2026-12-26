@@ -1,6 +1,6 @@
-# Evidence interpretation rules (Milestone 4A)
+# Evidence interpretation rules (Milestone 4A; Milestone 5B fork observations)
 
-Digital Archaeologist separates **verified facts**, **indicators**, **assumptions / unknowns**, and **limitations**. The assessment is a deterministic, additive layer over raw evidence collected by `backend/app/services/collector.py` and `backend/app/services/activity_collector.py`. It makes no new GitHub calls, never mutates raw evidence, and produces **no numerical score, health category, abandonment verdict, revival probability, recommendation, or claim about maintainer intent**.
+Digital Archaeologist separates **verified facts**, **indicators**, **assumptions / unknowns**, and **limitations**. The assessment is a deterministic, additive layer over raw evidence collected by `backend/app/services/collector.py`, `backend/app/services/activity_collector.py`, and `backend/app/services/fork_collector.py` (bounded direct-fork evidence only). It makes no new GitHub calls, never mutates raw evidence, and produces **no numerical score, health category, abandonment verdict, revival probability, recommendation, successor claim, or claim about maintainer intent**.
 
 ## Taxonomy
 
@@ -69,6 +69,18 @@ Limitations are derived deterministically from evidence state, in fixed order:
 - Zero indicators formed → summary explicitly states insufficient evidence with no inference about repository status.
 
 Because `unavailable_sections` intentionally omits activity `not_found`/`github_conflict` and core `not_found`, limitation generation reads each section's `status`, `reason`, `present`, and `available` directly.
+
+## Milestone 5B: bounded direct-fork observations (neutral)
+
+Milestone 5 adds only bounded direct-fork evidence (`GET /repos/{owner}/{repo}/forks`, `per_page=30`, `sort=newest`, max 2 pages). There is no recursive fork traversal, no extra per-fork API call, and no ranking, scoring, successor selection, or revival recommendation.
+
+Fork evidence is represented as neutral **facts** and **limitations** only (no new indicators and no change to `INDICATOR_ORDER` or summary indicator logic):
+- `forks_collection_status`: reports observed `status`, `pages_fetched`, and `truncated` when bounds/status are recognizable; otherwise emits a neutral non-recognized-status/bounds limitation path.
+- `forks_collected_count`: emits the number of collected fork records only when `status == "ok"` and `items` is a list (counting dictionary records only).
+- `forks_newest_pushed_at`: emits the newest chronologically valid `pushed_at` among collected fork records (ISO-8601 parsed in UTC; malformed/missing values ignored; original string preserved).
+- `forks_archived_status`: emits observed boolean `archived` counts (`true`/`false`) among collected fork records; non-boolean/missing values are not counted as observations.
+
+Fork limitations are deterministic and neutral: absent fork evidence, unavailable section reason (static wording), unrecognized status, truncation, invalid truncation flag, invalid/non-list `items`, no records observed, missing/unparseable `pushed_at`, missing/non-boolean `archived`, and invalid non-dictionary item records. Invalid typed values never become typed observations, and unavailable/malformed fork evidence never produces unsupported fork value facts.
 
 ## Fixed assumptions / unknowns
 

@@ -5,7 +5,9 @@ import json
 
 import pytest
 
-from app.services.assessment import INDICATOR_ORDER, REASON_LIMITATIONS, _newest_timestamp, build_assessment
+from app.services.assessment import (
+    INDICATOR_ORDER, REASON_LIMITATIONS, UNKNOWN_REASON_LIMITATION, _newest_timestamp, build_assessment
+)
 
 BASE = "https://api.github.com/repos/psf/requests"
 FULL_INDICATOR_ORDER = [
@@ -726,3 +728,297 @@ def test_malformed_commit_timestamps_emit_no_indicator_without_crashing():
     assert indicator(result, "authored_at_newest")["statement"] == (
         "Newest observed commit `authored_at` is 2024-03-01T00:00:00-05:00."
     )
+
+
+# --- Milestone 5B: neutral direct-fork observations ---
+
+
+FORKS_URL = f"{BASE}/forks?per_page=30&sort=newest"
+
+
+def _forks_section(**overrides):
+    section = {
+        "source_api_url": FORKS_URL,
+        "collected_at": "2024-05-01T00:00:00+00:00",
+        "status": "ok",
+        "pages_fetched": 1,
+        "truncated": False,
+        "items": [
+            {
+                "owner": "alice", "repo": "requests", "full_name": "alice/requests",
+                "url": "https://github.com/alice/requests",
+                "source_api_url": "https://api.github.com/repos/alice/requests",
+                "created_at": "2024-02-01T00:00:00Z",
+                "pushed_at": "2024-03-01T00:00:00Z",
+                "archived": False, "stars": 7, "forks": 2,
+            },
+            {
+                "owner": "bob", "repo": "requests", "full_name": "bob/requests",
+                "url": "https://github.com/bob/requests",
+                "source_api_url": "https://api.github.com/repos/bob/requests",
+                "created_at": "2024-04-01T00:00:00Z",
+                "pushed_at": "2024-04-02T00:00:00Z",
+                "archived": True, "stars": 1, "forks": 0,
+            },
+        ],
+    }
+    section.update(overrides)
+    return section
+
+
+def with_forks(forks=None):
+    evidence = full_evidence()
+    section = _forks_section() if forks is None else forks
+    evidence["forks"] = section
+    evidence["sources"].append(FORKS_URL)
+    return evidence
+
+
+def fact(assessment, fact_id):
+    return next((item for item in assessment["facts"] if item["id"] == fact_id), None)
+
+
+def test_absent_fork_evidence_emits_neutral_limitation_without_changing_indicators():
+    result = assessment_for(full_evidence())
+
+    assert [item["id"] for item in result["indicators"]] == FULL_INDICATOR_ORDER
+    assert all(not item["id"].startswith("forks_") for item in result["facts"])
+    assert limitation(result, "forks_evidence_absent") is not None
+    for group in ("facts", "indicators", "limitations"):
+        for item in result[group]:
+            for ref in item["evidence_refs"]:
+                assert _has_path(full_evidence(), ref["field_path"])
+                assert ref["source_api_url"] in set(full_evidence()["sources"])
+
+
+def test_complete_fork_evidence_emits_traceable_facts_and_no_fork_limitations():
+    evidence = with_forks()
+    before = copy.deepcopy(evidence)
+    result = assessment_for(evidence)
+
+    assert result == assessment_for(evidence)
+    assert evidence == before
+    assert [item["id"] for item in result["indicators"]] == FULL_INDICATOR_ORDER
+
+    status = fact(result, "forks_collection_status")
+    assert status["statement"] == (
+        "Direct fork collection status is ok; collection is complete "
+        "(truncated=false) after 1 page(s)."
+    )
+    assert status["evidence_refs"] == [
+        {"field_path": "forks.status", "source_api_url": FORKS_URL},
+        {"field_path": "forks.pages_fetched", "source_api_url": FORKS_URL},
+        {"field_path": "forks.truncated", "source_api_url": FORKS_URL},
+    ]
+    assert fact(result, "forks_collected_count") == {
+        "id": "forks_collected_count",
+        "statement": "2 direct fork record(s) were collected.",
+        "evidence_refs": [{"field_path": "forks.items", "source_api_url": FORKS_URL}],
+    }
+    assert fact(result, "forks_newest_pushed_at") == {
+        "id": "forks_newest_pushed_at",
+        "statement": "Newest observed fork `pushed_at` is 2024-04-02T00:00:00Z.",
+        "evidence_refs": [{"field_path": "forks.items[].pushed_at", "source_api_url": FORKS_URL}],
+    }
+    assert fact(result, "forks_archived_status") == {
+        "id": "forks_archived_status",
+        "statement": "Observed boolean `archived` status among collected forks: 1 true, 1 false.",
+        "evidence_refs": [{"field_path": "forks.items[].archived", "source_api_url": FORKS_URL}],
+    }
+    for limitation_id in (
+        "forks_evidence_absent", "forks_unavailable", "forks_truncated",
+        "forks_no_records_observed", "forks_missing_pushed_at", "forks_missing_archived_status",
+    ):
+        assert limitation(result, limitation_id) is None
+    for group in ("facts", "indicators", "limitations"):
+        for item in result[group]:
+            for ref in item["evidence_refs"]:
+                assert _has_path(evidence, ref["field_path"])
+                assert ref["source_api_url"] in set(evidence["sources"])
+    text = json.dumps(result)
+    for forbidden in ("score", "ranking", "recommend", "successor", "revival verdict", "abandoned"):
+        assert forbidden not in text.lower()
+
+
+def test_truncated_fork_evidence_emits_truncation_limitation_and_fact():
+    evidence = with_forks(_forks_section(pages_fetched=2, truncated=True))
+    result = assessment_for(evidence)
+
+    assert "truncated" in fact(result, "forks_collection_status")["statement"]
+    assert limitation(result, "forks_truncated") == {
+        "id": "forks_truncated",
+        "statement": (
+            "Direct fork evidence was truncated after 2 page(s); counts, timestamps, and "
+            "statuses describe collected records only."
+        ),
+        "evidence_refs": [
+            {"field_path": "forks.truncated", "source_api_url": FORKS_URL},
+            {"field_path": "forks.pages_fetched", "source_api_url": FORKS_URL},
+        ],
+    }
+
+
+@pytest.mark.parametrize("reason", ["not_found", "github_conflict", "unexpected_response", "github_unavailable"])
+def test_unavailable_fork_evidence_emits_reason_limitation_and_no_fork_value_facts(reason):
+    section = _forks_section(
+        status="unavailable", reason=reason, pages_fetched=0, truncated=False, items=[],
+    )
+    result = assessment_for(with_forks(section))
+
+    assert limitation(result, "forks_unavailable") == {
+        "id": "forks_unavailable",
+        "statement": REASON_LIMITATIONS[reason],
+        "evidence_refs": [
+            {"field_path": "forks.status", "source_api_url": FORKS_URL},
+            {"field_path": "forks.reason", "source_api_url": FORKS_URL},
+        ],
+    }
+    assert fact(result, "forks_collection_status") is not None
+    for fact_id in ("forks_collected_count", "forks_newest_pushed_at", "forks_archived_status"):
+        assert fact(result, fact_id) is None
+
+
+def test_unavailable_fork_evidence_missing_reason_uses_neutral_limitation_and_no_value_facts():
+    section = _forks_section(status="unavailable", pages_fetched=0, truncated=False, items=[])
+    section.pop("reason", None)
+    result = assessment_for(with_forks(section))
+
+    assert limitation(result, "forks_unavailable") == {
+        "id": "forks_unavailable",
+        "statement": UNKNOWN_REASON_LIMITATION,
+        "evidence_refs": [
+            {"field_path": "forks.status", "source_api_url": FORKS_URL},
+        ],
+    }
+    status_fact = fact(result, "forks_collection_status")
+    assert status_fact is not None
+    assert "not fully recognized" in status_fact["statement"]
+    assert {"field_path": "forks.status", "source_api_url": FORKS_URL} in status_fact["evidence_refs"]
+    assert {"field_path": "forks.reason", "source_api_url": FORKS_URL} not in status_fact["evidence_refs"]
+    for fact_id in ("forks_collected_count", "forks_newest_pushed_at", "forks_archived_status"):
+        assert fact(result, fact_id) is None
+
+
+def test_empty_fork_items_emits_zero_count_and_empty_observation_limitation():
+    evidence = with_forks(_forks_section(items=[]))
+    result = assessment_for(evidence)
+
+    assert fact(result, "forks_collected_count")["statement"] == "0 direct fork record(s) were collected."
+    assert fact(result, "forks_newest_pushed_at") is None
+    assert fact(result, "forks_archived_status") is None
+    assert limitation(result, "forks_no_records_observed") == {
+        "id": "forks_no_records_observed",
+        "statement": (
+            "No direct fork records were observed in the collected fork pages; this describes "
+            "collected evidence only and makes no claim about other forks."
+        ),
+        "evidence_refs": [
+            {"field_path": "forks.items", "source_api_url": FORKS_URL},
+            {"field_path": "forks.truncated", "source_api_url": FORKS_URL},
+            {"field_path": "forks.pages_fetched", "source_api_url": FORKS_URL},
+        ],
+    }
+
+
+def test_malformed_fork_fields_do_not_produce_invalid_typed_observations():
+    evidence = with_forks(_forks_section(
+        items=[
+            {
+                "owner": None, "repo": None, "full_name": None,
+                "url": None, "source_api_url": None,
+                "created_at": None, "pushed_at": "not-a-timestamp",
+                "archived": "nope", "stars": "many", "forks": -1,
+            },
+            {
+                "owner": "carol", "repo": "requests", "full_name": "carol/requests",
+                "url": "https://github.com/carol/requests",
+                "source_api_url": "https://api.github.com/repos/carol/requests",
+                "created_at": "2024-01-01T00:00:00Z", "pushed_at": "2024-01-02T00:00:00Z",
+                "archived": True, "stars": 4, "forks": 0,
+            },
+        ]
+    ))
+    result = assessment_for(evidence)
+
+    assert fact(result, "forks_collected_count")["statement"] == "2 direct fork record(s) were collected."
+    assert fact(result, "forks_newest_pushed_at")["statement"] == (
+        "Newest observed fork `pushed_at` is 2024-01-02T00:00:00Z."
+    )
+    assert fact(result, "forks_archived_status")["statement"] == (
+        "Observed boolean `archived` status among collected forks: 1 true, 0 false."
+    )
+    assert limitation(result, "forks_missing_pushed_at") is not None
+    assert limitation(result, "forks_missing_archived_status") is not None
+    for group in ("facts", "indicators", "limitations"):
+        for item in result[group]:
+            for ref in item["evidence_refs"]:
+                assert _has_path(evidence, ref["field_path"])
+                assert ref["source_api_url"] in set(evidence["sources"])
+
+
+def test_forks_collected_count_excludes_non_dict_items_and_keeps_limitation():
+    evidence = with_forks(_forks_section(items=[
+        "not-a-dict",
+        {"pushed_at": "2024-04-02T00:00:00Z", "archived": True},
+        123,
+        {"pushed_at": "2024-03-01T00:00:00Z", "archived": False},
+    ]))
+    result = assessment_for(evidence)
+
+    assert fact(result, "forks_collected_count")["statement"] == (
+        "2 direct fork record(s) were collected."
+    )
+    assert fact(result, "forks_newest_pushed_at")["statement"] == (
+        "Newest observed fork `pushed_at` is 2024-04-02T00:00:00Z."
+    )
+    assert fact(result, "forks_archived_status")["statement"] == (
+        "Observed boolean `archived` status among collected forks: 1 true, 1 false."
+    )
+    assert limitation(result, "forks_invalid_item_records") is not None
+    for group in ("facts", "indicators", "limitations"):
+        for item in result[group]:
+            for ref in item["evidence_refs"]:
+                assert _has_path(evidence, ref["field_path"])
+                assert ref["source_api_url"] in set(evidence["sources"])
+
+
+@pytest.mark.parametrize("section", [
+    _forks_section(status="unknown", truncated="yes"),
+    _forks_section(status="unavailable", reason="bogus_reason", truncated=None),
+    _forks_section(status="ok", truncated=None, items=[{"pushed_at": 123, "archived": 1}]),
+    _forks_section(status="ok", truncated=False, items=["not-a-dict"]),
+    _forks_section(status="ok", truncated=False, items="not-a-list"),
+])
+def test_malformed_fork_section_flags_emit_neutral_limitations(section):
+    evidence = with_forks(section)
+    result = assessment_for(evidence)
+
+    assert [item["id"] for item in result["indicators"]] == FULL_INDICATOR_ORDER
+    assert result == assessment_for(evidence)
+    assert evidence == with_forks(section)
+    for group in ("facts", "indicators", "limitations"):
+        for item in result[group]:
+            for ref in item["evidence_refs"]:
+                assert _has_path(evidence, ref["field_path"])
+                assert ref["source_api_url"] in set(evidence["sources"])
+            for text_field in ("statement",):
+                assert "<script>" not in item[text_field]
+
+    if section["status"] not in {"ok", "unavailable"}:
+        assert limitation(result, "forks_status_unrecognized") is not None
+    if section["status"] == "unavailable" and section.get("reason") not in REASON_LIMITATIONS:
+        assert limitation(result, "forks_unavailable")["statement"] == UNKNOWN_REASON_LIMITATION
+    if section["truncated"] is not True and section["truncated"] is not False:
+        assert limitation(result, "forks_invalid_truncation_flag") is not None
+    if isinstance(section.get("items"), list) and any(
+        not isinstance(item, dict) for item in section["items"]
+    ):
+        assert limitation(result, "forks_invalid_item_records") is not None
+        expected_count = sum(1 for item in section["items"] if isinstance(item, dict))
+        assert fact(result, "forks_collected_count")["statement"] == (
+            f"{expected_count} direct fork record(s) were collected."
+        )
+    if not isinstance(section.get("items"), list):
+        assert limitation(result, "forks_invalid_items") is not None
+        for fact_id in ("forks_collected_count", "forks_newest_pushed_at", "forks_archived_status"):
+            assert fact(result, fact_id) is None

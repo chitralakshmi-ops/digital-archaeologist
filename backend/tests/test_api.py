@@ -79,6 +79,22 @@ def test_validate_endpoint_rejects_non_json():
 # --- POST /api/investigations ---
 
 
+def _fork_sample():
+    return {
+        "forks": {
+            "source_api_url": "https://api.github.com/repos/psf/requests/forks?per_page=30&sort=newest",
+            "collected_at": "2024-05-01T00:00:00+00:00",
+            "status": "ok",
+            "pages_fetched": 1,
+            "truncated": False,
+            "items": [],
+        },
+        "sources": ["https://api.github.com/repos/psf/requests/forks?per_page=30&sort=newest"],
+        "unavailable_sections": [],
+        "partial": False,
+    }
+
+
 def test_create_investigation_returns_raw_evidence(monkeypatch):
     sample = {
         "repository": {"owner": "psf", "repo": "requests", "url": "https://github.com/psf/requests"},
@@ -99,8 +115,12 @@ def test_create_investigation_returns_raw_evidence(monkeypatch):
     def fake_activity(_repo_ref, *, client, default_branch=None):
         return {"activity": {}, "sources": [], "unavailable_sections": [], "partial": False}
 
+    def fake_forks(_repo_ref, *, client):
+        return _fork_sample()
+
     monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_collect)
     monkeypatch.setattr(investigations_api, "collect_activity_evidence", fake_activity)
+    monkeypatch.setattr(investigations_api, "collect_fork_evidence", fake_forks)
     res = make_client().post(
         "/api/investigations",
         json={"url": "https://github.com/psf/requests"},
@@ -108,7 +128,10 @@ def test_create_investigation_returns_raw_evidence(monkeypatch):
     assert res.status_code == 200
     body = res.get_json()
     assessment = body.pop("assessment")
-    assert body == sample
+    expected = dict(sample)
+    expected["forks"] = _fork_sample()["forks"]
+    expected["sources"] = sample["sources"] + _fork_sample()["sources"]
+    assert body == expected
     assert set(assessment) == {"collected_at", "facts", "indicators", "assumptions", "limitations", "summary"}
     for forbidden_key in ("findings", "roadmap", "score", "health_score"):
         assert forbidden_key not in body
@@ -204,13 +227,26 @@ def _core_sample():
     }
 
 
-def test_create_investigation_merges_activity_and_shares_one_client(monkeypatch):
+def test_create_investigation_merges_activity_and_forks_and_shares_one_client(monkeypatch):
     shared_client = object()
     activity_sample = {
         "activity": {"commits": {"status": "ok", "items": []}},
         "sources": ["https://api.github.com/repos/psf/requests/commits?per_page=30"],
         "unavailable_sections": ["activity.contributors"],
         "partial": True,
+    }
+    forks_sample = {
+        "forks": {
+            "source_api_url": "https://api.github.com/repos/psf/requests/forks?per_page=30&sort=newest",
+            "collected_at": "2024-05-01T00:00:00+00:00",
+            "status": "ok",
+            "pages_fetched": 1,
+            "truncated": False,
+            "items": [],
+        },
+        "sources": ["https://api.github.com/repos/psf/requests/forks?per_page=30&sort=newest"],
+        "unavailable_sections": [],
+        "partial": False,
     }
 
     def fake_github_client():
@@ -225,17 +261,24 @@ def test_create_investigation_merges_activity_and_shares_one_client(monkeypatch)
         assert default_branch == "main"
         return activity_sample
 
+    def fake_forks(_repo_ref, *, client):
+        assert client is shared_client
+        return forks_sample
+
     monkeypatch.setattr(investigations_api, "GitHubClient", fake_github_client)
     monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_core)
     monkeypatch.setattr(investigations_api, "collect_activity_evidence", fake_activity)
+    monkeypatch.setattr(investigations_api, "collect_fork_evidence", fake_forks)
 
     res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
     assert res.status_code == 200
     body = res.get_json()
     assert body["activity"] == activity_sample["activity"]
+    assert body["forks"] == forks_sample["forks"]
     assert body["sources"] == [
         "https://api.github.com/repos/psf/requests",
         "https://api.github.com/repos/psf/requests/commits?per_page=30",
+        "https://api.github.com/repos/psf/requests/forks?per_page=30&sort=newest",
     ]
     assert body["unavailable_sections"] == ["activity.contributors"]
     assert body["partial"] is True
@@ -243,6 +286,104 @@ def test_create_investigation_merges_activity_and_shares_one_client(monkeypatch)
     assert "additive assessment" in body["note"]
     for forbidden_key in ("findings", "roadmap", "score", "abandonment"):
         assert forbidden_key not in res.get_data(as_text=True)
+
+
+def test_create_investigation_merges_nonfatal_fork_unavailable_and_keeps_assessment(monkeypatch):
+    shared_client = object()
+    activity_sample = {
+        "activity": {"commits": {"status": "ok", "items": []}},
+        "sources": ["https://api.github.com/repos/psf/requests/commits?per_page=30"],
+        "unavailable_sections": [],
+        "partial": False,
+    }
+    forks_sample = {
+        "forks": {
+            "source_api_url": "https://api.github.com/repos/psf/requests/forks?per_page=30&sort=newest",
+            "collected_at": "2024-05-01T00:00:00+00:00",
+            "status": "unavailable",
+            "reason": "unexpected_response",
+            "pages_fetched": 0,
+            "truncated": False,
+            "items": [],
+        },
+        "sources": ["https://api.github.com/repos/psf/requests/forks?per_page=30&sort=newest"],
+        "unavailable_sections": ["forks"],
+        "partial": True,
+    }
+
+    def fake_github_client():
+        return shared_client
+
+    def fake_core(_repo_ref, *, client):
+        assert client is shared_client
+        return _core_sample()
+
+    def fake_activity(_repo_ref, *, client, default_branch=None):
+        assert client is shared_client
+        return activity_sample
+
+    def fake_forks(_repo_ref, *, client):
+        assert client is shared_client
+        return forks_sample
+
+    monkeypatch.setattr(investigations_api, "GitHubClient", fake_github_client)
+    monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_core)
+    monkeypatch.setattr(investigations_api, "collect_activity_evidence", fake_activity)
+    monkeypatch.setattr(investigations_api, "collect_fork_evidence", fake_forks)
+
+    res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
+    assert res.status_code == 200
+    body = res.get_json()
+
+    assert body["forks"] == forks_sample["forks"]
+    assert body["sources"] == [
+        "https://api.github.com/repos/psf/requests",
+        "https://api.github.com/repos/psf/requests/commits?per_page=30",
+        "https://api.github.com/repos/psf/requests/forks?per_page=30&sort=newest",
+    ]
+    assert body["unavailable_sections"] == ["forks"]
+    assert body["partial"] is True
+    assert isinstance(body.get("assessment"), dict)
+    limitation_ids = [item["id"] for item in body["assessment"]["limitations"]]
+    assert "forks_unavailable" in limitation_ids
+    assert "partial_investigation" in limitation_ids
+
+
+@pytest.mark.parametrize("reason", ["not_found", "github_conflict"])
+def test_create_investigation_merges_fork_not_found_or_conflict_as_non_partial(monkeypatch, reason):
+    forks_sample = {
+        "forks": {
+            "source_api_url": "https://api.github.com/repos/psf/requests/forks?per_page=30&sort=newest",
+            "collected_at": "2024-05-01T00:00:00+00:00",
+            "status": "unavailable",
+            "reason": reason,
+            "pages_fetched": 0,
+            "truncated": False,
+            "items": [],
+        },
+        "sources": ["https://api.github.com/repos/psf/requests/forks?per_page=30&sort=newest"],
+        "unavailable_sections": [],
+        "partial": False,
+    }
+
+    monkeypatch.setattr(investigations_api, "collect_core_evidence", lambda _r, *, client: _core_sample())
+    monkeypatch.setattr(
+        investigations_api,
+        "collect_activity_evidence",
+        lambda _r, *, client, default_branch=None: {"activity": {}, "sources": [], "unavailable_sections": [], "partial": False},
+    )
+    monkeypatch.setattr(investigations_api, "collect_fork_evidence", lambda _r, *, client: forks_sample)
+
+    res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
+    assert res.status_code == 200
+    body = res.get_json()
+
+    assert body["forks"]["reason"] == reason
+    assert body["unavailable_sections"] == []
+    assert body["partial"] is False
+    limitation_ids = [item["id"] for item in body["assessment"]["limitations"]]
+    assert "forks_unavailable" in limitation_ids
+    assert "partial_investigation" not in limitation_ids
 
 
 @pytest.mark.parametrize(
@@ -257,6 +398,59 @@ def test_create_investigation_merges_activity_and_shares_one_client(monkeypatch)
             GitHubClientError(SECRET, code="unsafe_redirect", details={"message": RAW_BODY_TEXT}),
             502,
             "github_unsafe_response",
+        ),
+        (
+            GitHubClientError(SECRET, code="auth_error", details={"message": RAW_BODY_TEXT}),
+            502,
+            "github_auth_error",
+        ),
+        (
+            GitHubTimeoutError(SECRET, details={"message": RAW_BODY_TEXT}),
+            504,
+            "github_timeout",
+        ),
+    ],
+)
+def test_create_investigation_sanitizes_fork_fatal_errors(monkeypatch, error, expected_status, expected_code):
+    def fake_core(_repo_ref, *, client):
+        return _core_sample()
+
+    def fake_activity(_repo_ref, *, client, default_branch=None):
+        return {"activity": {}, "sources": [], "unavailable_sections": [], "partial": False}
+
+    def fake_forks(_repo_ref, *, client):
+        raise error
+
+    monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_core)
+    monkeypatch.setattr(investigations_api, "collect_activity_evidence", fake_activity)
+    monkeypatch.setattr(investigations_api, "collect_fork_evidence", fake_forks)
+    res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
+
+    assert res.status_code == expected_status
+    assert res.get_json()["error"]["code"] == expected_code
+    assert "assessment" not in res.get_json()
+    text = res.get_data(as_text=True)
+    assert SECRET not in text
+    assert RAW_BODY_TEXT not in text
+
+
+@pytest.mark.parametrize(
+    "error, expected_status, expected_code",
+    [
+        (
+            GitHubRateLimitError(SECRET, status_code=403, reset_at=1700000000, details={"message": RAW_BODY_TEXT}),
+            429,
+            "github_rate_limit",
+        ),
+        (
+            GitHubClientError(SECRET, code="unsafe_redirect", details={"message": RAW_BODY_TEXT}),
+            502,
+            "github_unsafe_response",
+        ),
+        (
+            GitHubTimeoutError(SECRET, details={"message": RAW_BODY_TEXT}),
+            504,
+            "github_timeout",
         ),
     ],
 )
@@ -311,8 +505,12 @@ def test_create_investigation_adds_deterministic_assessment_without_mutating_evi
     def fake_activity(_repo_ref, *, client, default_branch=None):
         return {"activity": {}, "sources": [], "unavailable_sections": [], "partial": False}
 
+    def fake_forks(_repo_ref, *, client):
+        return _fork_sample()
+
     monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_collect)
     monkeypatch.setattr(investigations_api, "collect_activity_evidence", fake_activity)
+    monkeypatch.setattr(investigations_api, "collect_fork_evidence", fake_forks)
     res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
     assert res.status_code == 200
     body = res.get_json()
@@ -330,4 +528,5 @@ def test_create_investigation_adds_deterministic_assessment_without_mutating_evi
     assert body["repository"] == raw_before["repository"]
     assert body["readme"] == raw_before["readme"]
     assert body["languages"] == raw_before["languages"]
-    assert body["sources"] == raw_before["sources"]
+    assert body["sources"] == raw_before["sources"] + _fork_sample()["sources"]
+    assert body["forks"] == _fork_sample()["forks"]

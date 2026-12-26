@@ -165,3 +165,34 @@ test("shows a neutral mismatch notice for invalid or unsafe typed URLs without e
     assert.doesNotMatch(html, /Invalid URL|invalid repo url/i);
   }
 });
+
+test("renders fork lineage section in investigation report when fork evidence is present", () => {
+  const html = renderWithState("https://github.com/psf/requests", {
+    status: "ok",
+    error: null,
+    data: {
+      ...REPORT_EVIDENCE,
+      forks: {
+        status: "ok",
+        source_api_url: "https://api.github.com/repos/psf/requests/forks?per_page=30&sort=newest",
+        pages_fetched: 1,
+        truncated: false,
+        items: [
+          {
+            owner: "alice",
+            repo: "requests",
+            full_name: "alice/requests",
+            url: "https://github.com/alice/requests",
+            source_api_url: "https://api.github.com/repos/alice/requests",
+            created_at: "2024-01-01T00:00:00Z",
+            pushed_at: "2024-02-01T00:00:00Z",
+            archived: false,
+          },
+        ],
+      },
+    },
+  });
+  assert.match(html, /Direct fork lineage/);
+  assert.match(html, /alice\/requests/);
+  assert.doesNotMatch(html, /successor|revival candidate|better maintained/i);
+});

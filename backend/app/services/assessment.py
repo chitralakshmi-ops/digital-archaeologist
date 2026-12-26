@@ -244,6 +244,10 @@ def _section(evidence: Mapping[str, Any], name: str) -> dict[str, Any]:
     return _dict(_dict(evidence.get("activity")).get(name))
 
 
+def _top_section(evidence: Mapping[str, Any], name: str) -> dict[str, Any]:
+    return _dict(evidence.get(name))
+
+
 def _valid_count(value: Any) -> bool:
     """Only non-negative integers (excluding bool) are valid observed counts."""
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
@@ -341,6 +345,7 @@ def _emitted_facts(evidence: Mapping[str, Any]) -> list[dict[str, Any]]:
     languages = _dict(evidence.get("languages"))
     activity = _dict(evidence.get("activity"))
     snapshot = _dict(activity.get("rate_limit_snapshot"))
+    forks = _top_section(evidence, "forks")
     facts: list[dict[str, Any]] = []
 
     state_fields = tuple(
@@ -431,6 +436,64 @@ def _emitted_facts(evidence: Mapping[str, Any]) -> list[dict[str, Any]]:
             "and `reset` values when available.",
             "evidence_refs": snapshot_refs,
         })
+
+    if forks:
+        status = forks.get("status")
+        truncated = forks.get("truncated")
+        pages_fetched = forks.get("pages_fetched")
+        if status == "ok" and isinstance(truncated, bool) and _valid_count(pages_fetched):
+            completeness = "truncated" if truncated else "complete"
+            statement = (
+                f"Direct fork collection status is ok; collection is {completeness} "
+                f"(truncated={str(truncated).lower()}) after {pages_fetched} page(s)."
+            )
+            forks_refs = _refs(evidence, forks, ("status", "pages_fetched", "truncated"), prefix="forks.")
+        else:
+            statement = (
+                "Direct fork collection status or bounds are not fully recognized; see "
+                "limitations and evidence references for status, bounds, and any reason."
+            )
+            forks_refs = _refs(
+                evidence, forks, ("status", "pages_fetched", "truncated", "reason"), prefix="forks.",
+            )
+        if forks_refs:
+            facts.append({
+                "id": "forks_collection_status",
+                "statement": statement,
+                "evidence_refs": forks_refs,
+            })
+        if status == "ok" and isinstance(forks.get("items"), list):
+            items = forks["items"]
+            valid_items = [item for item in items if isinstance(item, dict)]
+            items_refs = _refs(evidence, forks, ("items",), prefix="forks.")
+            if items_refs:
+                facts.append({
+                    "id": "forks_collected_count",
+                    "statement": f"{len(valid_items)} direct fork record(s) were collected.",
+                    "evidence_refs": items_refs,
+                })
+            newest_pushed = _newest_timestamp(_field_values(items, "pushed_at"))
+            pushed_refs = _refs(evidence, forks, ("items[].pushed_at",), prefix="forks.")
+            if newest_pushed is not None and pushed_refs:
+                facts.append({
+                    "id": "forks_newest_pushed_at",
+                    "statement": f"Newest observed fork `pushed_at` is {newest_pushed}.",
+                    "evidence_refs": pushed_refs,
+                })
+            archived_values = [
+                item["archived"] for item in items
+                if isinstance(item, dict) and isinstance(item.get("archived"), bool)
+            ]
+            archived_refs = _refs(evidence, forks, ("items[].archived",), prefix="forks.")
+            if archived_values and archived_refs:
+                true_count = sum(1 for value in archived_values if value is True)
+                false_count = sum(1 for value in archived_values if value is False)
+                facts.append({
+                    "id": "forks_archived_status",
+                    "statement": "Observed boolean `archived` status among collected forks: "
+                    f"{true_count} true, {false_count} false.",
+                    "evidence_refs": archived_refs,
+                })
 
     return facts
 
@@ -637,6 +700,7 @@ def _emitted_limitations(evidence: Mapping[str, Any], indicator_count: int) -> l
     readme = _dict(evidence.get("readme"))
     languages = _dict(evidence.get("languages"))
     activity = _dict(evidence.get("activity"))
+    forks = _top_section(evidence, "forks")
     limitations: list[dict[str, Any]] = []
 
     if evidence.get("partial") is True:
@@ -676,6 +740,88 @@ def _emitted_limitations(evidence: Mapping[str, Any], indicator_count: int) -> l
             _reason_statement(snapshot.get("reason")),
             _refs(evidence, snapshot, ("status", "reason"), prefix="activity.rate_limit_snapshot."),
         ))
+
+    if not forks:
+        limitations.append(_limitation(
+            "forks_evidence_absent",
+            "Direct fork evidence is not present in the collected evidence; no fork observation "
+            "is made.",
+            [],
+        ))
+    else:
+        truncated = forks.get("truncated")
+        if truncated is True:
+            pages = forks.get("pages_fetched")
+            pages_text = f" after {pages} page(s)" if _valid_count(pages) else ""
+            limitations.append(_limitation(
+                "forks_truncated",
+                "Direct fork evidence was truncated" + pages_text + "; counts, timestamps, and "
+                "statuses describe collected records only.",
+                _refs(evidence, forks, ("truncated", "pages_fetched"), prefix="forks."),
+            ))
+        elif truncated is not False:
+            limitations.append(_limitation(
+                "forks_invalid_truncation_flag",
+                "Direct fork evidence does not record a boolean `truncated` flag; collection "
+                "completeness cannot be established from this section.",
+                _refs(evidence, forks, ("truncated",), prefix="forks."),
+            ))
+        if forks.get("status") == "unavailable":
+            limitations.append(_limitation(
+                "forks_unavailable",
+                _reason_statement(forks.get("reason")),
+                _refs(evidence, forks, ("status", "reason"), prefix="forks."),
+            ))
+        elif forks.get("status") != "ok":
+            limitations.append(_limitation(
+                "forks_status_unrecognized",
+                "Direct fork evidence status is not `ok` or `unavailable`; no fork conclusion "
+                "is drawn from this section.",
+                _refs(evidence, forks, ("status",), prefix="forks."),
+            ))
+        if forks.get("status") == "ok":
+            raw_items = forks.get("items")
+            if not isinstance(raw_items, list):
+                limitations.append(_limitation(
+                    "forks_invalid_items",
+                    "Direct fork evidence does not record a list of fork items; no fork count, "
+                    "timestamp, or archived-status observation is made.",
+                    _refs(evidence, forks, ("items",), prefix="forks."),
+                ))
+            items = _list(raw_items)
+            if raw_items == []:
+                limitations.append(_limitation(
+                    "forks_no_records_observed",
+                    "No direct fork records were observed in the collected fork pages; this "
+                    "describes collected evidence only and makes no claim about other forks.",
+                    _refs(evidence, forks, ("items", "truncated", "pages_fetched"), prefix="forks."),
+                ))
+            if any(
+                not (_non_empty_string(item.get("pushed_at")) and _timestamp_instant(item["pushed_at"]) is not None)
+                for item in items if isinstance(item, dict)
+            ):
+                limitations.append(_limitation(
+                    "forks_missing_pushed_at",
+                    "Some collected fork records are missing a usable `pushed_at` timestamp; "
+                    "no timestamp conclusion is drawn for those records.",
+                    _refs(evidence, forks, ("items[].pushed_at",), prefix="forks."),
+                ))
+            if any(
+                not isinstance(item.get("archived"), bool) for item in items if isinstance(item, dict)
+            ):
+                limitations.append(_limitation(
+                    "forks_missing_archived_status",
+                    "Some collected fork records are missing a usable boolean `archived` status; "
+                    "no archived-status conclusion is drawn for those records.",
+                    _refs(evidence, forks, ("items[].archived",), prefix="forks."),
+                ))
+            if any(not isinstance(item, dict) for item in items):
+                limitations.append(_limitation(
+                    "forks_invalid_item_records",
+                    "Some collected fork records are not structured objects; those records are "
+                    "excluded from fork timestamp and archived-status observations.",
+                    _refs(evidence, forks, ("items",), prefix="forks."),
+                ))
 
     for name in ACTIVITY_SECTIONS:
         section = _section(evidence, name)
