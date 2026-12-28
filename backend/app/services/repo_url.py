@@ -13,6 +13,20 @@ class RepoRef:
     repo: str
     url: str  # normalized canonical URL
 
+    @property
+    def owner_key(self) -> str:
+        """Normalized owner identity for case-insensitive same-repo matching."""
+        return self.owner.casefold()
+
+    @property
+    def repo_key(self) -> str:
+        """Normalized repo identity for case-insensitive same-repo matching."""
+        return self.repo.casefold()
+
+    @property
+    def identity_key(self) -> tuple[str, str]:
+        return (self.owner_key, self.repo_key)
+
 
 def parse_github_repo_url(raw_url: str) -> tuple[RepoRef | None, str | None]:
     """Validate and normalize a public GitHub repository URL.

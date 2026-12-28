@@ -36,6 +36,55 @@ def test_debug_disabled_by_default(monkeypatch):
         importlib.reload(config_module)
 
 
+def test_cors_allows_only_configured_origins_and_methods():
+    from app import create_app as build_app
+
+    class ProdConfig(config_module.Config):
+        CORS_ORIGINS = "https://app.example, https://app.example,https://www.app.example"
+
+    app = build_app(ProdConfig)
+    app.config.update(TESTING=True)
+    client = app.test_client()
+
+    allowed = client.options(
+        "/api/health",
+        headers={
+            "Origin": "https://app.example",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "Content-Type",
+        },
+    )
+    assert allowed.status_code == 200
+    assert allowed.headers.get("Access-Control-Allow-Origin") == "https://app.example"
+    assert "GET" in allowed.headers.get("Access-Control-Allow-Methods", "")
+    assert "POST" in allowed.headers.get("Access-Control-Allow-Methods", "")
+
+    blocked = client.options(
+        "/api/health",
+        headers={
+            "Origin": "https://evil.example",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert blocked.headers.get("Access-Control-Allow-Origin") is None
+
+
+def test_cors_rejects_wildcard_and_invalid_origins():
+    from app import create_app as build_app
+
+    class WildcardConfig(config_module.Config):
+        CORS_ORIGINS = "*"
+
+    with pytest.raises(ValueError, match="CORS_ORIGINS"):
+        build_app(WildcardConfig)
+
+    class PathOriginConfig(config_module.Config):
+        CORS_ORIGINS = "https://app.example/some/path"
+
+    with pytest.raises(ValueError, match="CORS_ORIGINS"):
+        build_app(PathOriginConfig)
+
+
 def test_health_endpoint():
     client = make_client()
     res = client.get("/api/health")
@@ -118,9 +167,18 @@ def test_create_investigation_returns_raw_evidence(monkeypatch):
     def fake_forks(_repo_ref, *, client):
         return _fork_sample()
 
+    def fake_save(repo_ref, report):
+        assert repo_ref.owner == "psf"
+        assert repo_ref.repo == "requests"
+        assert "assessment" in report
+        assert "snapshot_id" not in report
+        assert "saved" not in report
+        return {"snapshot_id": 101, "saved_at": "2024-01-02T03:04:05+00:00"}
+
     monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_collect)
     monkeypatch.setattr(investigations_api, "collect_activity_evidence", fake_activity)
     monkeypatch.setattr(investigations_api, "collect_fork_evidence", fake_forks)
+    monkeypatch.setattr(investigations_api, "save_snapshot", fake_save)
     res = make_client().post(
         "/api/investigations",
         json={"url": "https://github.com/psf/requests"},
@@ -131,6 +189,9 @@ def test_create_investigation_returns_raw_evidence(monkeypatch):
     expected = dict(sample)
     expected["forks"] = _fork_sample()["forks"]
     expected["sources"] = sample["sources"] + _fork_sample()["sources"]
+    expected["saved"] = True
+    expected["snapshot_id"] = 101
+    expected["saved_at"] = "2024-01-02T03:04:05+00:00"
     assert body == expected
     assert set(assessment) == {"collected_at", "facts", "indicators", "assumptions", "limitations", "summary"}
     for forbidden_key in ("findings", "roadmap", "score", "health_score"):
@@ -269,6 +330,7 @@ def test_create_investigation_merges_activity_and_forks_and_shares_one_client(mo
     monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_core)
     monkeypatch.setattr(investigations_api, "collect_activity_evidence", fake_activity)
     monkeypatch.setattr(investigations_api, "collect_fork_evidence", fake_forks)
+    monkeypatch.setattr(investigations_api, "save_snapshot", lambda _repo_ref, _report: {"snapshot_id": 7, "saved_at": "2024-01-01T00:00:00+00:00"})
 
     res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
     assert res.status_code == 200
@@ -284,6 +346,8 @@ def test_create_investigation_merges_activity_and_forks_and_shares_one_client(mo
     assert body["partial"] is True
     assert body["note"].startswith("Raw observable GitHub data only.")
     assert "additive assessment" in body["note"]
+    assert body["saved"] is True
+    assert body["snapshot_id"] == 7
     for forbidden_key in ("findings", "roadmap", "score", "abandonment"):
         assert forbidden_key not in res.get_data(as_text=True)
 
@@ -330,6 +394,7 @@ def test_create_investigation_merges_nonfatal_fork_unavailable_and_keeps_assessm
     monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_core)
     monkeypatch.setattr(investigations_api, "collect_activity_evidence", fake_activity)
     monkeypatch.setattr(investigations_api, "collect_fork_evidence", fake_forks)
+    monkeypatch.setattr(investigations_api, "save_snapshot", lambda _repo_ref, _report: {"snapshot_id": 8, "saved_at": "2024-01-01T00:00:00+00:00"})
 
     res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
     assert res.status_code == 200
@@ -347,6 +412,8 @@ def test_create_investigation_merges_nonfatal_fork_unavailable_and_keeps_assessm
     limitation_ids = [item["id"] for item in body["assessment"]["limitations"]]
     assert "forks_unavailable" in limitation_ids
     assert "partial_investigation" in limitation_ids
+    assert body["saved"] is True
+    assert body["snapshot_id"] == 8
 
 
 @pytest.mark.parametrize("reason", ["not_found", "github_conflict"])
@@ -373,6 +440,7 @@ def test_create_investigation_merges_fork_not_found_or_conflict_as_non_partial(m
         lambda _r, *, client, default_branch=None: {"activity": {}, "sources": [], "unavailable_sections": [], "partial": False},
     )
     monkeypatch.setattr(investigations_api, "collect_fork_evidence", lambda _r, *, client: forks_sample)
+    monkeypatch.setattr(investigations_api, "save_snapshot", lambda _repo_ref, _report: {"snapshot_id": 9, "saved_at": "2024-01-01T00:00:00+00:00"})
 
     res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
     assert res.status_code == 200
@@ -384,6 +452,8 @@ def test_create_investigation_merges_fork_not_found_or_conflict_as_non_partial(m
     limitation_ids = [item["id"] for item in body["assessment"]["limitations"]]
     assert "forks_unavailable" in limitation_ids
     assert "partial_investigation" not in limitation_ids
+    assert body["saved"] is True
+    assert body["snapshot_id"] == 9
 
 
 @pytest.mark.parametrize(
@@ -424,6 +494,7 @@ def test_create_investigation_sanitizes_fork_fatal_errors(monkeypatch, error, ex
     monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_core)
     monkeypatch.setattr(investigations_api, "collect_activity_evidence", fake_activity)
     monkeypatch.setattr(investigations_api, "collect_fork_evidence", fake_forks)
+    monkeypatch.setattr(investigations_api, "save_snapshot", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("save must not run on fatal collector error")))
     res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
 
     assert res.status_code == expected_status
@@ -511,6 +582,7 @@ def test_create_investigation_adds_deterministic_assessment_without_mutating_evi
     monkeypatch.setattr(investigations_api, "collect_core_evidence", fake_collect)
     monkeypatch.setattr(investigations_api, "collect_activity_evidence", fake_activity)
     monkeypatch.setattr(investigations_api, "collect_fork_evidence", fake_forks)
+    monkeypatch.setattr(investigations_api, "save_snapshot", lambda _repo_ref, _report: {"snapshot_id": 10, "saved_at": "2024-01-01T00:00:00+00:00"})
     res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
     assert res.status_code == 200
     body = res.get_json()
@@ -530,3 +602,279 @@ def test_create_investigation_adds_deterministic_assessment_without_mutating_evi
     assert body["languages"] == raw_before["languages"]
     assert body["sources"] == raw_before["sources"] + _fork_sample()["sources"]
     assert body["forks"] == _fork_sample()["forks"]
+    assert body["saved"] is True
+    assert body["snapshot_id"] == 10
+
+
+
+def test_create_investigation_returns_report_when_snapshot_save_fails(monkeypatch):
+    sample = {
+        "repository": {"owner": "psf", "repo": "requests", "url": "https://github.com/psf/requests"},
+        "sources": ["https://api.github.com/repos/psf/requests"],
+        "partial": False,
+        "unavailable_sections": [],
+        "note": "Raw observable GitHub data only.",
+        "activity": {},
+    }
+
+    monkeypatch.setattr(investigations_api, "collect_core_evidence", lambda *_args, **_kwargs: sample)
+    monkeypatch.setattr(investigations_api, "collect_activity_evidence", lambda *_args, **_kwargs: {"activity": {}, "sources": [], "unavailable_sections": [], "partial": False})
+    monkeypatch.setattr(investigations_api, "collect_fork_evidence", lambda *_args, **_kwargs: _fork_sample())
+
+    def fake_save(_repo_ref, report):
+        assert report["repository"]["owner"] == "psf"
+        assert "snapshot_id" not in report
+        raise RuntimeError("db password=secret should not leak")
+
+    monkeypatch.setattr(investigations_api, "save_snapshot", fake_save)
+
+    res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["repository"]["repo"] == "requests"
+    assert body["assessment"]["summary"]
+    assert body["saved"] is False
+    assert body["snapshot_id"] is None
+    assert body["save_warning"] == investigations_api.SAVE_WARNING
+    text = res.get_data(as_text=True)
+    assert "secret should not leak" not in text
+    assert "password" not in text.lower()
+    assert "db down" not in text.lower()
+
+
+def test_list_investigation_snapshots_returns_items(monkeypatch):
+    captured = {}
+
+    def fake_list_snapshots(**kwargs):
+        captured.update(kwargs)
+        return [{"snapshot_id": 1, "repo_owner": "psf", "repo_name": "requests"}]
+
+    monkeypatch.setattr(investigations_api, "list_snapshots", fake_list_snapshots)
+    res = make_client().get("/api/investigations?owner=PSF&repo=Requests&limit=10")
+
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["count"] == 1
+    assert body["items"][0]["snapshot_id"] == 1
+    assert captured["owner"] == "PSF"
+    assert captured["repo"] == "Requests"
+    assert captured["limit"] == "10"
+
+
+def test_list_investigation_snapshots_validates_filter_inputs(monkeypatch):
+    monkeypatch.setattr(investigations_api, "list_snapshots", lambda **_kwargs: [])
+    client = make_client()
+
+    res = client.get("/api/investigations?owner=psf")
+    assert res.status_code == 400
+    assert res.get_json()["error"]["code"] == "invalid_request"
+
+    res = client.get("/api/investigations?url=https://gitlab.com/psf/requests")
+    assert res.status_code == 400
+    assert res.get_json()["error"]["code"] == "invalid_repo_url"
+
+    res = client.get("/api/investigations?owner=bad owner&repo=requests")
+    assert res.status_code == 400
+    assert res.get_json()["error"]["code"] == "invalid_repo_url"
+
+
+def test_list_investigation_snapshots_sanitizes_db_errors(monkeypatch):
+    monkeypatch.setattr(investigations_api, "list_snapshots", lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("db password=secret")))
+    res = make_client().get("/api/investigations")
+
+    assert res.status_code == 503
+    assert res.get_json()["error"] == {
+        "code": "history_unavailable",
+        "message": "Saved investigation history could not be loaded.",
+    }
+    assert "secret" not in res.get_data(as_text=True)
+
+
+def test_list_investigation_snapshots_hides_internal_config_errors(monkeypatch):
+    monkeypatch.setattr(
+        investigations_api,
+        "list_snapshots",
+        lambda **_kwargs: (_ for _ in ()).throw(ValueError("DB_PORT must be an integer.")),
+    )
+    res = make_client().get("/api/investigations")
+
+    assert res.status_code == 503
+    assert res.get_json()["error"] == {
+        "code": "history_unavailable",
+        "message": "Saved investigation history could not be loaded.",
+    }
+    text = res.get_data(as_text=True)
+    assert "DB_PORT" not in text
+    assert "integer" not in text
+
+
+def test_get_investigation_snapshot_returns_saved_report(monkeypatch):
+    snapshot = {
+        "snapshot_id": 7,
+        "saved_at": "2024-01-02T00:00:00+00:00",
+        "repo_owner": "psf",
+        "repo_name": "requests",
+        "report": {"repository": {"owner": "psf", "repo": "requests"}, "assessment": {"facts": []}},
+    }
+    monkeypatch.setattr(investigations_api, "get_snapshot", lambda snapshot_id: snapshot if snapshot_id == 7 else None)
+
+    res = make_client().get("/api/investigations/7")
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["snapshot_id"] == 7
+    assert body["report"]["repository"]["repo"] == "requests"
+    assert "snapshot_id" not in body["report"]
+
+
+def test_get_investigation_snapshot_not_found_and_sanitized_error(monkeypatch):
+    monkeypatch.setattr(investigations_api, "get_snapshot", lambda _snapshot_id: None)
+    res = make_client().get("/api/investigations/999")
+    assert res.status_code == 404
+    assert res.get_json()["error"]["code"] == "snapshot_not_found"
+
+    monkeypatch.setattr(investigations_api, "get_snapshot", lambda _snapshot_id: (_ for _ in ()).throw(RuntimeError("db password=secret")))
+    res = make_client().get("/api/investigations/1")
+    assert res.status_code == 503
+    assert res.get_json()["error"] == {
+        "code": "history_unavailable",
+        "message": "The saved investigation could not be loaded.",
+    }
+    assert "secret" not in res.get_data(as_text=True)
+
+
+def test_history_endpoints_never_invoke_github_collection(monkeypatch):
+    def boom_client(*_args, **_kwargs):
+        raise AssertionError("GitHubClient must not be used for history endpoints")
+
+    def boom_collect(*_args, **_kwargs):
+        raise AssertionError("collector must not be used for history endpoints")
+
+    monkeypatch.setattr(investigations_api, "GitHubClient", boom_client)
+    monkeypatch.setattr(investigations_api, "collect_core_evidence", boom_collect)
+    monkeypatch.setattr(investigations_api, "collect_activity_evidence", boom_collect)
+    monkeypatch.setattr(investigations_api, "collect_fork_evidence", boom_collect)
+    monkeypatch.setattr(
+        investigations_api,
+        "list_snapshots",
+        lambda **_kwargs: [{"snapshot_id": 1, "repo_owner": "psf", "repo_name": "requests"}],
+    )
+    monkeypatch.setattr(
+        investigations_api,
+        "get_snapshot",
+        lambda snapshot_id: {"snapshot_id": snapshot_id, "report": {"repository": {"owner": "psf", "repo": "requests"}}},
+    )
+
+    client = make_client()
+    list_res = client.get("/api/investigations?owner=psf&repo=requests")
+    assert list_res.status_code == 200
+    assert list_res.get_json()["count"] == 1
+
+    get_res = client.get("/api/investigations/1")
+    assert get_res.status_code == 200
+    assert get_res.get_json()["snapshot_id"] == 1
+
+def test_compare_investigation_snapshots_returns_deterministic_comparison(monkeypatch):
+    left = {
+        "snapshot_id": 1,
+        "saved_at": "2024-01-01T00:00:00+00:00",
+        "repo_owner": "psf",
+        "repo_name": "requests",
+        "target_owner": "psf",
+        "target_repo": "requests",
+        "repo_url": "https://github.com/psf/requests",
+        "report": {
+            "repository": {"owner": "psf", "repo": "requests", "url": "https://github.com/psf/requests", "source_api_url": "https://api.github.com/repos/psf/requests", "archived": False, "disabled": False, "pushed_at": "2024-01-01T00:00:00Z", "open_issues_count": 1, "default_branch": "main", "license": {"name": "MIT", "spdx_id": "MIT"}},
+            "readme": {"present": True, "source_api_url": "https://api.github.com/repos/psf/requests/readme"},
+            "languages": {"available": True, "source_api_url": "https://api.github.com/repos/psf/requests/languages"},
+            "activity": {
+                "commits": {"status": "ok", "source_api_url": "https://api.github.com/repos/psf/requests/commits?per_page=30", "items": []},
+                "issues": {"status": "ok", "source_api_url": "https://api.github.com/repos/psf/requests/issues?per_page=30&state=all", "counts": {"open": 1, "closed": 0}},
+                "pull_requests": {"status": "ok", "source_api_url": "https://api.github.com/repos/psf/requests/pulls?per_page=30&state=all", "counts": {"open": 0, "closed": 0}},
+                "releases": {"status": "ok", "source_api_url": "https://api.github.com/repos/psf/requests/releases?per_page=30", "items": []},
+                "tags": {"status": "ok", "source_api_url": "https://api.github.com/repos/psf/requests/tags?per_page=30", "items": []},
+                "contributors": {"status": "ok", "source_api_url": "https://api.github.com/repos/psf/requests/contributors?per_page=30&anon=1", "items": []},
+            },
+            "forks": {"status": "ok", "source_api_url": "https://api.github.com/repos/psf/requests/forks?per_page=30&sort=newest", "items": []},
+        },
+    }
+    right = copy.deepcopy(left)
+    right["snapshot_id"] = 2
+    right["saved_at"] = "2024-01-02T00:00:00+00:00"
+    right["report"]["repository"]["pushed_at"] = "2024-02-01T00:00:00Z"
+    monkeypatch.setattr(investigations_api, "get_snapshot", lambda sid: left if sid == 1 else right if sid == 2 else None)
+
+    res = make_client().get("/api/investigations/compare?left=1&right=2")
+
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["repository"]["identity"] == "psf/requests"
+    rows = {r["field_id"]: r for r in body["comparisons"]}
+    assert rows["repository.pushed_at"]["status"] == "changed"
+    assert rows["repository.archived"]["status"] == "unchanged"
+    assert body["summary"]["total_fields"] == len(body["comparisons"])
+
+
+def test_compare_investigation_snapshots_validates_inputs_and_missing(monkeypatch):
+    client = make_client()
+
+    res = client.get("/api/investigations/compare?left=1")
+    assert res.status_code == 400
+    assert res.get_json()["error"]["code"] == "invalid_request"
+
+    res = client.get("/api/investigations/compare?left=1&right=1")
+    assert res.status_code == 400
+    assert "different" in res.get_json()["error"]["message"].lower()
+
+    monkeypatch.setattr(investigations_api, "get_snapshot", lambda _sid: None)
+    res = client.get("/api/investigations/compare?left=1&right=2")
+    assert res.status_code == 404
+    body = res.get_json()
+    assert body["error"]["code"] == "snapshot_not_found"
+    assert body["error"]["missing_snapshot_ids"] == [1, 2]
+
+
+def test_compare_investigation_snapshots_rejects_different_repos_and_sanitizes_errors(monkeypatch):
+    left = {"snapshot_id": 1, "repo_owner": "psf", "repo_name": "requests", "report": {"repository": {"owner": "psf", "repo": "requests"}}}
+    right = {"snapshot_id": 2, "repo_owner": "other", "repo_name": "repo", "report": {"repository": {"owner": "other", "repo": "repo"}}}
+    monkeypatch.setattr(investigations_api, "get_snapshot", lambda sid: left if sid == 1 else right)
+
+    res = make_client().get("/api/investigations/compare?left=1&right=2")
+    assert res.status_code == 400
+    assert res.get_json()["error"] == {
+        "code": "different_repositories",
+        "message": "Snapshots must belong to the same repository.",
+    }
+
+    monkeypatch.setattr(investigations_api, "get_snapshot", lambda _sid: (_ for _ in ()).throw(RuntimeError("db password=secret")))
+    res = make_client().get("/api/investigations/compare?left=1&right=2")
+    assert res.status_code == 503
+    assert res.get_json()["error"] == {
+        "code": "history_unavailable",
+        "message": "Saved investigation snapshots could not be loaded for comparison.",
+    }
+    assert "secret" not in res.get_data(as_text=True)
+
+
+def test_compare_endpoint_never_invokes_github_collection(monkeypatch):
+    def boom_client(*_args, **_kwargs):
+        raise AssertionError("GitHubClient must not be used for compare endpoint")
+
+    def boom_collect(*_args, **_kwargs):
+        raise AssertionError("collector must not be used for compare endpoint")
+
+    left = {
+        "snapshot_id": 1, "repo_owner": "psf", "repo_name": "requests", "target_owner": "psf", "target_repo": "requests",
+        "report": {"repository": {"owner": "psf", "repo": "requests", "url": "https://github.com/psf/requests", "source_api_url": "https://api.github.com/repos/psf/requests", "archived": False}},
+    }
+    right = copy.deepcopy(left)
+    right["snapshot_id"] = 2
+
+    monkeypatch.setattr(investigations_api, "GitHubClient", boom_client)
+    monkeypatch.setattr(investigations_api, "collect_core_evidence", boom_collect)
+    monkeypatch.setattr(investigations_api, "collect_activity_evidence", boom_collect)
+    monkeypatch.setattr(investigations_api, "collect_fork_evidence", boom_collect)
+    monkeypatch.setattr(investigations_api, "get_snapshot", lambda sid: left if sid == 1 else right)
+
+    res = make_client().get("/api/investigations/compare?left=1&right=2")
+    assert res.status_code == 200
+    assert res.get_json()["repository"]["identity"] == "psf/requests"

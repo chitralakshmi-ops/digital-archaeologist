@@ -5,6 +5,7 @@ import io
 import json
 from urllib import error, request
 
+import dotenv
 import pytest
 
 from app import config as config_module
@@ -101,6 +102,10 @@ def next_link(url, rel="next"):
 
 
 def test_config_has_optional_github_token(monkeypatch):
+    # Reloading app.config normally calls load_dotenv() on the repo-root .env,
+    # which would restore a developer's local token after the env var is removed.
+    # Disable .env loading for this test so only the test's env vars are read.
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: False)
     monkeypatch.setenv("GITHUB_TOKEN", "test-only-secret")
     loaded = importlib.reload(config_module)
     try:

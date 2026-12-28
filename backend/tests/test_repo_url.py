@@ -39,3 +39,14 @@ def test_requires_https():
     ref, err = parse_github_repo_url("http://github.com/psf/requests")
     assert ref is None
     assert "https" in (err or "").lower()
+
+
+def test_repo_identity_keys_are_case_insensitive_for_same_repo():
+    ref, err = parse_github_repo_url("https://github.com/PSF/Requests")
+    assert err is None
+    assert ref is not None
+    assert ref.owner == "PSF"
+    assert ref.repo == "Requests"
+    assert ref.owner_key == "psf"
+    assert ref.repo_key == "requests"
+    assert ref.identity_key == ("psf", "requests")
