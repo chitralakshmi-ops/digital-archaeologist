@@ -64,6 +64,85 @@ curl -X POST http://127.0.0.1:5000/api/investigations -H "Content-Type: applicat
 
 `POST /api/investigations` returns bounded raw GitHub evidence (including bounded direct-fork records when available) plus an additive `assessment` object derived only from that evidence (facts, indicators, assumptions, limitations, summary, and field-level `evidence_refs`). It produces no scores, rankings, verdicts, successor claims, or claims about why work stopped. Flask debug mode is disabled by default; set `FLASK_DEBUG=1` only for local debugging.
 
+## Production deployment (single EC2 + RDS MySQL)
+
+Recommended layout on one EC2 instance: HTTPS web server (nginx) serves the built React files and forwards `/api/` requests to Gunicorn on `127.0.0.1:5000`. Gunicorn connects to your existing RDS MySQL database over TLS. Because the browser only talks to one HTTPS origin, no CORS entry or public backend URL is needed.
+
+### 1) Environment variables
+
+Store real values in a root-owned `0600` `EnvironmentFile` for your systemd service (or AWS Secrets Manager / SSM Parameter Store), never in source control. Use `.env.example` as a checklist.
+
+| Variable | Production value | Notes |
+| --- | --- | --- |
+| `FLASK_DEBUG` | `0` | Never enable debug on EC2. |
+| `FLASK_HOST` | `127.0.0.1` | Gunicorn binds locally behind nginx; use `0.0.0.0` only if a TLS load balancer terminates traffic directly at Gunicorn. |
+| `FLASK_PORT` | `5000` | Local port Gunicorn listens on. |
+| `CORS_ORIGINS` | Leave unset with same-origin proxy, or `https://your-domain.example` | Needed only if the frontend is served from a different origin. Wildcards are rejected. |
+| `VITE_API_BASE_URL` | Leave unset with same-origin proxy, or `https://your-domain.example` | Set **before** building the frontend. Unset defaults to same-origin in production builds; plain `http://` to another host is ignored for safety. Vite embeds this value in public JS — never put secrets in `VITE_*` variables. |
+| `GITHUB_TOKEN` | Optional GitHub PAT | Backend only; raises GitHub's API rate limit. Restart the backend after changing it. |
+| `DB_HOST`, `DB_PORT` | Your RDS endpoint, usually `3306` | Allow inbound `3306` from the EC2 security group only. |
+| `DB_USER`, `DB_PASSWORD`, `DB_NAME` | Your dedicated RDS credentials | Never log or commit these. |
+| `DB_SSL_CA` | Absolute path to AWS `global-bundle.pem` | Enables verified TLS to RDS. Download the CA bundle from AWS and store it on the instance. |
+| `DB_REQUIRE_SSL` | `1` | Fails DB requests if `DB_SSL_CA` is missing, so TLS cannot be silently skipped. |
+| `DB_CONNECT_TIMEOUT` | `10` | Seconds before a DB connection attempt fails. |
+| `DB_READ_TIMEOUT`, `DB_WRITE_TIMEOUT` | `30` | Seconds before a DB read/write times out. |
+
+### 2) Build the frontend
+
+```bash
+cd frontend
+npm ci
+# Leave VITE_API_BASE_URL unset for same-origin /api proxying:
+npm run build
+```
+Deploy the generated `frontend/dist` directory (for example to `/var/www/digital-archaeologist/dist`). If your frontend and backend use different origins, run `VITE_API_BASE_URL=https://your-domain.example npm run build` instead and set `CORS_ORIGINS` to that exact origin.
+
+### 3) Set up the backend and apply the migration once
+
+```bash
+cd backend
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+# With DB_* and DB_SSL_CA exported (or provided by the service EnvironmentFile):
+python -c "from app.db import init_db; init_db()"
+```
+The migration creates the snapshot table if it does not exist; it is safe to run once during deployment and never alters or deletes existing rows.
+
+### 4) Start Flask with Gunicorn
+
+Run from `backend/` with the production environment loaded (for example via a systemd `EnvironmentFile`):
+
+```bash
+gunicorn --bind 127.0.0.1:5000 --workers 2 --timeout 60 --access-logfile - --error-logfile - "run:app"
+```
+`run:app` is the Flask app created in `backend/run.py`; the `app.run(...)` development server block is skipped when Gunicorn imports it. Use a systemd service to restart on failure and boot. Do not use `python run.py` in production.
+
+### 5) Serve both behind HTTPS (nginx example)
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name your-domain.example;
+    # ssl_certificate / ssl_certificate_key from Let's Encrypt or ACM
+
+    root /var/www/digital-archaeologist/dist;
+    index index.html;
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:5000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
+```
+
+Verify with `curl https://your-domain.example/api/health` (expect `"status": "ok"`), then open the site and run an investigation to confirm RDS snapshot saving and history.
+
 ## Project structure
 
 ```text

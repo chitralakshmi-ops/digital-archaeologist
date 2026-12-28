@@ -66,7 +66,17 @@ def create_app(config_class: type[Config] = Config) -> Flask:
     app = Flask(__name__)
     app.config.from_object(config_class)
 
-    CORS(app, resources={r"/api/*": {"origins": config_class.cors_origins()}})
+    CORS(
+        app,
+        resources={
+            r"/api/*": {
+                "origins": config_class.cors_origins(),
+                "methods": ["GET", "POST", "OPTIONS"],
+                "allow_headers": ["Content-Type"],
+                "supports_credentials": False,
+            }
+        },
+    )
 
     from .api.health import bp as health_bp
     from .api.investigations import bp as investigations_bp
