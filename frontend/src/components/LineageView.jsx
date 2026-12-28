@@ -1,4 +1,4 @@
-import {
+﻿import {
   isSafeRepoUrl,
   isSafeSourceUrl,
   safeList,
@@ -109,15 +109,30 @@ function repoDisplayName(item) {
   return "Unnamed fork record";
 }
 
-function displayDate(value) {
+function formatIsoDate(value) {
   const text = safeText(value).trim();
-  return isValidIsoTimestamp(text) ? text : "Not recorded";
+  if (!isValidIsoTimestamp(text)) return "Not available";
+  const date = new Date(text);
+  if (Number.isNaN(date.getTime())) return text;
+  const hasTime = /T|\s\d{2}:/.test(text);
+  if (!hasTime) {
+    return date.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
+  }
+  return date.toLocaleString("en-US", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "UTC",
+    timeZoneName: "short",
+  });
 }
 
 function archivedLabel(value) {
-  if (value === true) return "true";
-  if (value === false) return "false";
-  return "Not recorded";
+  if (value === true) return "Yes";
+  if (value === false) return "No";
+  return "Not available";
 }
 
 function SourceRef({ label, url }) {
@@ -125,18 +140,20 @@ function SourceRef({ label, url }) {
   if (!safeUrl) return null;
   return (
     <div className="assessment-refs-block">
-      <span className="assessment-refs-label">Evidence source</span>
+      <span className="assessment-refs-label">GitHub source</span>
       <ul className="assessment-refs">
         <li>
           <code>{label}</code>
-          <span className="assessment-refs-sep" aria-hidden="true"> {"·"} </span>
-          {isSafeSourceUrl(safeUrl) ? (
-            <a href={safeUrl} target="_blank" rel="noreferrer">
-              {safeUrl}
-            </a>
-          ) : (
-            <span className="mono">{safeUrl}</span>
-          )}
+          <span className="assessment-ref-source">
+            <span className="assessment-refs-sep">Link: </span>
+            {isSafeSourceUrl(safeUrl) ? (
+              <a href={safeUrl} target="_blank" rel="noreferrer">
+                {safeUrl}
+              </a>
+            ) : (
+              <span className="mono">{safeUrl}</span>
+            )}
+          </span>
         </li>
       </ul>
     </div>
@@ -160,10 +177,10 @@ export default function LineageView({ evidence }) {
   const hasUnavailable = forks.status === "unavailable";
   const hasUnrecognizedStatus = forks.status !== "ok" && forks.status !== "unavailable";
   const statusLabel = hasUnavailable
-    ? "status unavailable"
+    ? "Information not available"
     : hasUnrecognizedStatus
-      ? "status not recognized"
-      : `${items.length} collected`;
+      ? "Status unclear"
+      : `${items.length} found`;
 
   return (
     <section className="assessment-section lineage-section" aria-label="Fork lineage">
@@ -173,18 +190,18 @@ export default function LineageView({ evidence }) {
       </div>
 
       <p className="lineage-note">
-        Direct public forks collected from GitHub (bounded to 2 pages x 30 records, newest first).
-        This section reports observable fork records only.
+        Public forks we found on GitHub (limited to the first 2 pages, up to 30 forks per page, newest first).
+        This section only shows what was directly found.
       </p>
 
       {hasUnavailable ? (
         <div className="assessment-notice lineage-notice">
           <p className="assessment-notice-text">
-            <span className="note-mark">Fork evidence unavailable:</span>{" "}
-            Direct fork evidence could not be collected.
+            <span className="note-mark">Fork information not available:</span>{" "}
+            We could not collect fork information for this repository.
           </p>
           <p className="assessment-notice-label">
-            <span className="note-mark">Reason:</span> <code>{reasonLabel(forks.reason)}</code>
+            <span className="note-mark">Why:</span> {reasonLabel(forks.reason)}
           </p>
         </div>
       ) : null}
@@ -192,8 +209,8 @@ export default function LineageView({ evidence }) {
       {hasUnrecognizedStatus ? (
         <div className="assessment-notice lineage-notice">
           <p className="assessment-notice-text">
-            <span className="note-mark">Fork evidence status:</span>
-            {" "}Direct fork evidence status is not recognized; records are shown only when present.
+            <span className="note-mark">Fork information status unclear:</span>{" "}
+            The fork information status was not recognized. Any records found are shown below.
           </p>
         </div>
       ) : null}
@@ -201,24 +218,26 @@ export default function LineageView({ evidence }) {
       {forks.truncated ? (
         <div className="assessment-notice lineage-notice">
           <p className="assessment-notice-text">
-            <span className="note-mark">Truncated collection:</span>
-            {" "}Direct fork collection was truncated
-            {forks.pagesFetched !== null ? ` after ${forks.pagesFetched} page(s)` : ""}.
-            Only collected records are shown.
+            <span className="note-mark">More forks may exist:</span>{" "}
+            We only checked the first {forks.pagesFetched !== null ? forks.pagesFetched : "few"} page{forks.pagesFetched === 1 ? "" : "s"} of forks.
+            Only the forks shown here were collected.
           </p>
         </div>
       ) : null}
 
       {forks.status === "ok" ? (
         <p className="lineage-summary">
-          <span className="assessment-sub-label">Direct forks collected</span>
+          <span className="assessment-sub-label">Public forks found</span>
           <span className="lineage-summary-value">{items.length}</span>
         </p>
       ) : null}
 
       {items.length > 0 ? (
-        <ul className="lineage-list">
-          {items.map((rawItem, index) => {
+        (() => {
+          const visibleCount = 3;
+          const visibleItems = items.slice(0, visibleCount);
+          const hiddenItems = items.slice(visibleCount);
+          const renderForkItem = (rawItem, index) => {
             const item = rawItem && typeof rawItem === "object" ? rawItem : {};
             const name = repoDisplayName(item);
             const url = safeText(item.url).trim();
@@ -239,12 +258,22 @@ export default function LineageView({ evidence }) {
                 </div>
                 <dl className="lineage-fields">
                   <div className="lineage-field">
-                    <dt>Created</dt>
-                    <dd>{displayDate(item.created_at)}</dd>
+                    <dt>Created on</dt>
+                    {(() => {
+                      const raw = safeText(item.created_at).trim();
+                      const shown = formatIsoDate(item.created_at);
+                      const title = shown !== "Not available" ? raw : "";
+                      return <dd className="lineage-date" title={title || undefined}>{shown}</dd>;
+                    })()}
                   </div>
                   <div className="lineage-field">
-                    <dt>Last pushed</dt>
-                    <dd>{displayDate(item.pushed_at)}</dd>
+                    <dt>Last code update</dt>
+                    {(() => {
+                      const raw = safeText(item.pushed_at).trim();
+                      const shown = formatIsoDate(item.pushed_at);
+                      const title = shown !== "Not available" ? raw : "";
+                      return <dd className="lineage-date" title={title || undefined}>{shown}</dd>;
+                    })()}
                   </div>
                   <div className="lineage-field">
                     <dt>Archived</dt>
@@ -252,29 +281,47 @@ export default function LineageView({ evidence }) {
                   </div>
                 </dl>
                 {sourceApiUrl ? (
-                  <p className="lineage-item-source">
-                    <span className="assessment-sub-label">Fork source</span>
-                    {showSourceLink ? (
-                      <a href={sourceApiUrl} target="_blank" rel="noreferrer">
-                        {sourceApiUrl}
-                      </a>
-                    ) : (
-                      <span className="mono">{sourceApiUrl}</span>
-                    )}
-                  </p>
+                  <details className="lineage-item-source-details">
+                    <summary className="assessment-sub-label">Technical source link</summary>
+                    <p className="lineage-item-source">
+                      {showSourceLink ? (
+                        <a href={sourceApiUrl} target="_blank" rel="noreferrer">
+                          {sourceApiUrl}
+                        </a>
+                      ) : (
+                        <span className="mono">{sourceApiUrl}</span>
+                      )}
+                    </p>
+                  </details>
                 ) : null}
                 {!showLink && url ? (
                   <p className="lineage-item-source">
-                    <span className="assessment-sub-label">Repository URL (not linked)</span>
+                    <span className="assessment-sub-label">Repository link (not clickable)</span>
                     <span className="mono">{url}</span>
                   </p>
                 ) : null}
               </li>
             );
-          })}
-        </ul>
+          };
+
+          return (
+            <>
+              <ul className="lineage-list">
+                {visibleItems.map((item, index) => renderForkItem(item, index))}
+              </ul>
+              {hiddenItems.length > 0 ? (
+                <details className="lineage-more">
+                  <summary className="lineage-more-summary">Show {hiddenItems.length} more fork{hiddenItems.length === 1 ? "" : "s"}</summary>
+                  <ul className="lineage-list lineage-list-more">
+                    {hiddenItems.map((item, index) => renderForkItem(item, visibleCount + index))}
+                  </ul>
+                </details>
+              ) : null}
+            </>
+          );
+        })()
       ) : forks.status === "ok" ? (
-        <p className="lineage-empty">No direct fork records were collected.</p>
+        <p className="lineage-empty">No public forks were found in the information we collected.</p>
       ) : null}
 
       <SourceRef label="forks.source_api_url" url={forks.sourceApiUrl} />

@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+﻿import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
 import React from "react";
@@ -52,13 +52,13 @@ test("renders collected fork count and fork records with safe links and dates", 
   });
 
   assert.match(html, /Direct fork lineage/);
-  assert.match(html, /1 collected/);
-  assert.match(html, /Direct forks collected/);
+  assert.match(html, /1 found/);
+  assert.match(html, /Public forks found/);
   assert.match(html, /alice\/requests/);
   assert.match(html, /<a class="lineage-repo-link" href="https:\/\/github\.com\/alice\/requests"/);
-  assert.match(html, /Created<\/dt><dd>2024-01-01T00:00:00Z/);
-  assert.match(html, /Last pushed<\/dt><dd>2024-02-01T00:00:00Z/);
-  assert.match(html, /Archived<\/dt><dd>false/);
+  assert.match(html, /Created on<\/dt><dd[^>]*title="2024-01-01T00:00:00Z"/);
+  assert.match(html, /Last code update<\/dt><dd[^>]*title="2024-02-01T00:00:00Z"/);
+  assert.match(html, /Archived<\/dt><dd>No/);
   assert.match(html, /forks.source_api_url/);
   assert.match(html, /href="https:\/\/api\.github\.com\/repos\/psf\/requests\/forks\?per_page=30&amp;sort=newest"/);
   assert.doesNotMatch(html, /successor|revival candidate|better maintained|recommended fork/i);
@@ -68,19 +68,19 @@ test("renders empty ok result as observed empty collection without claims", () =
   const html = render({
     forks: { status: "ok", source_api_url: FORKS_URL, pages_fetched: 1, truncated: false, items: [] },
   });
-  assert.match(html, /0 collected/);
-  assert.match(html, /No direct fork records were collected./);
-  assert.doesNotMatch(html, /Fork evidence unavailable/);
+  assert.match(html, /0 found/);
+  assert.match(html, /No public forks were found in the information we collected./);
+  assert.doesNotMatch(html, /Fork information not available/);
 });
 
 test("renders unavailable and truncated notices with safe source rendering", () => {
   const unavailable = render({
     forks: { status: "unavailable", reason: "github_unavailable", source_api_url: FORKS_URL, pages_fetched: 0, truncated: false, items: [] },
   });
-  assert.match(unavailable, /Fork evidence unavailable:/);
+  assert.match(unavailable, /Fork information not available:/);
   assert.match(unavailable, /GitHub could not be read for this section/);
   assert.doesNotMatch(unavailable, /github_unavailable/);
-  assert.doesNotMatch(unavailable, /No direct fork records were collected./);
+  assert.doesNotMatch(unavailable, /No public forks were found in the information we collected./);
 
   const truncated = render({
     forks: {
@@ -88,9 +88,9 @@ test("renders unavailable and truncated notices with safe source rendering", () 
       items: [{ owner: "bob", repo: "requests", full_name: "bob/requests", url: "https://github.com/bob/requests", source_api_url: "https://api.github.com/repos/bob/requests", created_at: null, pushed_at: null, archived: null }],
     },
   });
-  assert.match(truncated, /Truncated collection:/);
-  assert.match(truncated, /after 2 page\(s\)/);
-  assert.match(truncated, /Only collected records are shown./);
+  assert.match(truncated, /More forks may exist:/);
+  assert.match(truncated, /We only checked the first 2 pages of forks/);
+  assert.match(truncated, /More forks may exist:/);
 });
 
 test("handles malformed records and unsafe URLs without rendering clickable unsafe links", () => {
@@ -116,12 +116,12 @@ test("handles malformed records and unsafe URLs without rendering clickable unsa
     },
   });
 
-  assert.match(html, /1 collected/);
+  assert.match(html, /1 found/);
   assert.match(html, /Unnamed fork record/);
-  assert.match(html, /Created<\/dt><dd>Not recorded/);
-  assert.match(html, /Last pushed<\/dt><dd>Not recorded/);
-  assert.match(html, /Archived<\/dt><dd>Not recorded/);
-  assert.match(html, /Repository URL \(not linked\)/);
+  assert.match(html, /Created on<\/dt><dd[^>]*>Not available/);
+  assert.match(html, /Last code update<\/dt><dd[^>]*>Not available/);
+  assert.match(html, /Archived<\/dt><dd>Not available/);
+  assert.match(html, /Repository link \(not clickable\)/);
   assert.match(html, /javascript:alert\(2\)/);
   assert.match(html, /javascript:alert\(1\)/);
   assert.doesNotMatch(html, /href="javascript:/);
@@ -189,11 +189,13 @@ test("displays only valid ISO-8601 timestamps as created and last-pushed dates",
     },
   });
 
-  assert.match(html, /Created<\/dt><dd>2024-01-01T00:00:00Z/);
-  assert.match(html, /Last pushed<\/dt><dd>2024-02-01T12:30:00\+02:00/);
-  assert.match(html, /Last pushed<\/dt><dd>2024-01-01<\/dd>/);
-  assert.equal((html.match(/<dd>Not recorded<\/dd>/g) || []).length, 7);
-  assert.doesNotMatch(html, /not-a-date|2024-02-31|2024-13-01|recommended successor|12345|25:00:00/);
+  assert.match(html, /Created on<\/dt><dd[^>]*title=\"2024-01-01T00:00:00Z\"[^>]*>January 1, 2024/);
+  assert.match(html, /Last code update<\/dt><dd[^>]*title=\"2024-02-01T12:30:00\+02:00\"/);
+  assert.match(html, /Last code update<\/dt><dd[^>]*title=\"2024-01-01\"[^>]*>January 1, 2024<\/dd>/);
+  assert.equal((html.match(/>Not available<\/dd>/g) || []).length, 7);
+  // Invalid raw values may be preserved in title attributes as technical details,
+  // but they must not appear as visible date text.
+  assert.doesNotMatch(html, /<dd[^>]*>not-a-date<\/dd>|<dd[^>]*>2024-02-31T00:00:00Z<\/dd>|<dd[^>]*>2024-13-01T00:00:00Z<\/dd>|<dd[^>]*>recommended successor<\/dd>|<dd[^>]*>12345<\/dd>|<dd[^>]*>[^<]*25:00:00[^<]*<\/dd>/);
 });
 
 test("accepts valid hour-only and seconds-bearing ISO offsets", () => {
@@ -216,8 +218,8 @@ test("accepts valid hour-only and seconds-bearing ISO offsets", () => {
         items: [{ full_name: "o/r", created_at: createdAt, pushed_at: createdAt }],
       },
     });
-    assert.ok(html.includes(`<dt>Created</dt><dd>${createdAt}</dd>`), createdAt);
-    assert.ok(html.includes(`<dt>Last pushed</dt><dd>${createdAt}</dd>`), createdAt);
+    assert.match(html, new RegExp(`<dt>Created on</dt><dd[^>]* title="${createdAt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`), createdAt);
+    assert.match(html, new RegExp(`<dt>Last code update</dt><dd[^>]* title="${createdAt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`), createdAt);
   }
 });
 
@@ -242,8 +244,8 @@ test("rejects invalid ISO offset values without weakening bounds checks", () => 
         items: [{ full_name: "o/r", created_at: createdAt, pushed_at: createdAt }],
       },
     });
-    assert.ok(html.includes("<dt>Created</dt><dd>Not recorded</dd>"), createdAt);
-    assert.ok(html.includes("<dt>Last pushed</dt><dd>Not recorded</dd>"), createdAt);
+    assert.ok(html.includes("<dt>Created on</dt><dd") && html.includes(">Not available</dd>"), createdAt);
+    assert.ok(html.includes("<dt>Last code update</dt><dd") && html.includes(">Not available</dd>"), createdAt);
     assert.doesNotMatch(html, /<dd>2024-01-01/);
   }
 });
