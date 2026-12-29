@@ -18,9 +18,9 @@ SECRET = "ghp_secret_do_not_leak"
 RAW_BODY_TEXT = "raw response body secret"
 
 
-def make_client():
+def make_client(*, history_enabled=False):
     app = create_app()
-    app.config.update(TESTING=True)
+    app.config.update(TESTING=True, ENABLE_INVESTIGATION_HISTORY=history_enabled)
     return app.test_client()
 
 
@@ -179,7 +179,7 @@ def test_create_investigation_returns_raw_evidence(monkeypatch):
     monkeypatch.setattr(investigations_api, "collect_activity_evidence", fake_activity)
     monkeypatch.setattr(investigations_api, "collect_fork_evidence", fake_forks)
     monkeypatch.setattr(investigations_api, "save_snapshot", fake_save)
-    res = make_client().post(
+    res = make_client(history_enabled=True).post(
         "/api/investigations",
         json={"url": "https://github.com/psf/requests"},
     )
@@ -332,7 +332,7 @@ def test_create_investigation_merges_activity_and_forks_and_shares_one_client(mo
     monkeypatch.setattr(investigations_api, "collect_fork_evidence", fake_forks)
     monkeypatch.setattr(investigations_api, "save_snapshot", lambda _repo_ref, _report: {"snapshot_id": 7, "saved_at": "2024-01-01T00:00:00+00:00"})
 
-    res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
+    res = make_client(history_enabled=True).post("/api/investigations", json={"url": "https://github.com/psf/requests"})
     assert res.status_code == 200
     body = res.get_json()
     assert body["activity"] == activity_sample["activity"]
@@ -396,7 +396,7 @@ def test_create_investigation_merges_nonfatal_fork_unavailable_and_keeps_assessm
     monkeypatch.setattr(investigations_api, "collect_fork_evidence", fake_forks)
     monkeypatch.setattr(investigations_api, "save_snapshot", lambda _repo_ref, _report: {"snapshot_id": 8, "saved_at": "2024-01-01T00:00:00+00:00"})
 
-    res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
+    res = make_client(history_enabled=True).post("/api/investigations", json={"url": "https://github.com/psf/requests"})
     assert res.status_code == 200
     body = res.get_json()
 
@@ -442,7 +442,7 @@ def test_create_investigation_merges_fork_not_found_or_conflict_as_non_partial(m
     monkeypatch.setattr(investigations_api, "collect_fork_evidence", lambda _r, *, client: forks_sample)
     monkeypatch.setattr(investigations_api, "save_snapshot", lambda _repo_ref, _report: {"snapshot_id": 9, "saved_at": "2024-01-01T00:00:00+00:00"})
 
-    res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
+    res = make_client(history_enabled=True).post("/api/investigations", json={"url": "https://github.com/psf/requests"})
     assert res.status_code == 200
     body = res.get_json()
 
@@ -583,7 +583,7 @@ def test_create_investigation_adds_deterministic_assessment_without_mutating_evi
     monkeypatch.setattr(investigations_api, "collect_activity_evidence", fake_activity)
     monkeypatch.setattr(investigations_api, "collect_fork_evidence", fake_forks)
     monkeypatch.setattr(investigations_api, "save_snapshot", lambda _repo_ref, _report: {"snapshot_id": 10, "saved_at": "2024-01-01T00:00:00+00:00"})
-    res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
+    res = make_client(history_enabled=True).post("/api/investigations", json={"url": "https://github.com/psf/requests"})
     assert res.status_code == 200
     body = res.get_json()
     assessment = body["assessment"]
@@ -628,7 +628,7 @@ def test_create_investigation_returns_report_when_snapshot_save_fails(monkeypatc
 
     monkeypatch.setattr(investigations_api, "save_snapshot", fake_save)
 
-    res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
+    res = make_client(history_enabled=True).post("/api/investigations", json={"url": "https://github.com/psf/requests"})
     assert res.status_code == 200
     body = res.get_json()
     assert body["repository"]["repo"] == "requests"
@@ -642,6 +642,77 @@ def test_create_investigation_returns_report_when_snapshot_save_fails(monkeypatc
     assert "db down" not in text.lower()
 
 
+def test_create_investigation_does_not_save_when_history_disabled(monkeypatch):
+    monkeypatch.setattr(investigations_api, "collect_core_evidence", lambda *_args, **_kwargs: _core_sample())
+    monkeypatch.setattr(
+        investigations_api,
+        "collect_activity_evidence",
+        lambda *_args, **_kwargs: {"activity": {}, "sources": [], "unavailable_sections": [], "partial": False},
+    )
+    monkeypatch.setattr(investigations_api, "collect_fork_evidence", lambda *_args, **_kwargs: _fork_sample())
+
+    def fail_if_called(*_args, **_kwargs):
+        raise AssertionError("save_snapshot must not be called when history is disabled")
+
+    monkeypatch.setattr(investigations_api, "save_snapshot", fail_if_called)
+
+    res = make_client().post("/api/investigations", json={"url": "https://github.com/psf/requests"})
+
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["saved"] is False
+    assert body["snapshot_id"] is None
+    assert body["save_warning"] == investigations_api.SAVE_WARNING
+    assert body["repository"]["owner"] == "psf"
+    assert body["repository"]["repo"] == "requests"
+    assert "assessment" in body
+    assert body["forks"] == _fork_sample()["forks"]
+
+
+def test_create_investigation_saves_snapshot_when_history_enabled(monkeypatch):
+    monkeypatch.setattr(investigations_api, "collect_core_evidence", lambda *_args, **_kwargs: _core_sample())
+    monkeypatch.setattr(
+        investigations_api,
+        "collect_activity_evidence",
+        lambda *_args, **_kwargs: {"activity": {}, "sources": [], "unavailable_sections": [], "partial": False},
+    )
+    monkeypatch.setattr(investigations_api, "collect_fork_evidence", lambda *_args, **_kwargs: _fork_sample())
+    monkeypatch.setattr(investigations_api, "save_snapshot", lambda _ref, _report: {"snapshot_id": 42, "saved_at": "2024-01-02T00:00:00+00:00"})
+
+    res = make_client(history_enabled=True).post("/api/investigations", json={"url": "https://github.com/psf/requests"})
+
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["saved"] is True
+    assert body["snapshot_id"] == 42
+    assert body["saved_at"] == "2024-01-02T00:00:00+00:00"
+    assert "save_warning" not in body
+    assert body["repository"]["owner"] == "psf"
+    assert body["repository"]["repo"] == "requests"
+
+
+def test_history_endpoints_are_hidden_when_history_disabled(monkeypatch):
+    def fail_if_called(*_args, **_kwargs):
+        raise AssertionError("history store must not be queried when history is disabled")
+
+    monkeypatch.setattr(investigations_api, "list_snapshots", fail_if_called)
+    monkeypatch.setattr(investigations_api, "get_snapshot", fail_if_called)
+    monkeypatch.setattr(investigations_api, "compare_snapshots", fail_if_called)
+
+    client = make_client()
+    for method, path in [
+        ("get", "/api/investigations"),
+        ("get", "/api/investigations/7"),
+        ("get", "/api/investigations/compare?left=1&right=2"),
+    ]:
+        res = getattr(client, method)(path)
+        assert res.status_code == 403
+        assert res.get_json()["error"] == {
+            "code": "history_unavailable",
+            "message": "Saved investigation history is temporarily unavailable.",
+        }
+
+
 def test_list_investigation_snapshots_returns_items(monkeypatch):
     captured = {}
 
@@ -650,7 +721,7 @@ def test_list_investigation_snapshots_returns_items(monkeypatch):
         return [{"snapshot_id": 1, "repo_owner": "psf", "repo_name": "requests"}]
 
     monkeypatch.setattr(investigations_api, "list_snapshots", fake_list_snapshots)
-    res = make_client().get("/api/investigations?owner=PSF&repo=Requests&limit=10")
+    res = make_client(history_enabled=True).get("/api/investigations?owner=PSF&repo=Requests&limit=10")
 
     assert res.status_code == 200
     body = res.get_json()
@@ -663,7 +734,7 @@ def test_list_investigation_snapshots_returns_items(monkeypatch):
 
 def test_list_investigation_snapshots_validates_filter_inputs(monkeypatch):
     monkeypatch.setattr(investigations_api, "list_snapshots", lambda **_kwargs: [])
-    client = make_client()
+    client = make_client(history_enabled=True)
 
     res = client.get("/api/investigations?owner=psf")
     assert res.status_code == 400
@@ -680,7 +751,7 @@ def test_list_investigation_snapshots_validates_filter_inputs(monkeypatch):
 
 def test_list_investigation_snapshots_sanitizes_db_errors(monkeypatch):
     monkeypatch.setattr(investigations_api, "list_snapshots", lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("db password=secret")))
-    res = make_client().get("/api/investigations")
+    res = make_client(history_enabled=True).get("/api/investigations")
 
     assert res.status_code == 503
     assert res.get_json()["error"] == {
@@ -696,7 +767,7 @@ def test_list_investigation_snapshots_hides_internal_config_errors(monkeypatch):
         "list_snapshots",
         lambda **_kwargs: (_ for _ in ()).throw(ValueError("DB_PORT must be an integer.")),
     )
-    res = make_client().get("/api/investigations")
+    res = make_client(history_enabled=True).get("/api/investigations")
 
     assert res.status_code == 503
     assert res.get_json()["error"] == {
@@ -718,7 +789,7 @@ def test_get_investigation_snapshot_returns_saved_report(monkeypatch):
     }
     monkeypatch.setattr(investigations_api, "get_snapshot", lambda snapshot_id: snapshot if snapshot_id == 7 else None)
 
-    res = make_client().get("/api/investigations/7")
+    res = make_client(history_enabled=True).get("/api/investigations/7")
     assert res.status_code == 200
     body = res.get_json()
     assert body["snapshot_id"] == 7
@@ -728,12 +799,12 @@ def test_get_investigation_snapshot_returns_saved_report(monkeypatch):
 
 def test_get_investigation_snapshot_not_found_and_sanitized_error(monkeypatch):
     monkeypatch.setattr(investigations_api, "get_snapshot", lambda _snapshot_id: None)
-    res = make_client().get("/api/investigations/999")
+    res = make_client(history_enabled=True).get("/api/investigations/999")
     assert res.status_code == 404
     assert res.get_json()["error"]["code"] == "snapshot_not_found"
 
     monkeypatch.setattr(investigations_api, "get_snapshot", lambda _snapshot_id: (_ for _ in ()).throw(RuntimeError("db password=secret")))
-    res = make_client().get("/api/investigations/1")
+    res = make_client(history_enabled=True).get("/api/investigations/1")
     assert res.status_code == 503
     assert res.get_json()["error"] == {
         "code": "history_unavailable",
@@ -764,7 +835,7 @@ def test_history_endpoints_never_invoke_github_collection(monkeypatch):
         lambda snapshot_id: {"snapshot_id": snapshot_id, "report": {"repository": {"owner": "psf", "repo": "requests"}}},
     )
 
-    client = make_client()
+    client = make_client(history_enabled=True)
     list_res = client.get("/api/investigations?owner=psf&repo=requests")
     assert list_res.status_code == 200
     assert list_res.get_json()["count"] == 1
@@ -803,7 +874,7 @@ def test_compare_investigation_snapshots_returns_deterministic_comparison(monkey
     right["report"]["repository"]["pushed_at"] = "2024-02-01T00:00:00Z"
     monkeypatch.setattr(investigations_api, "get_snapshot", lambda sid: left if sid == 1 else right if sid == 2 else None)
 
-    res = make_client().get("/api/investigations/compare?left=1&right=2")
+    res = make_client(history_enabled=True).get("/api/investigations/compare?left=1&right=2")
 
     assert res.status_code == 200
     body = res.get_json()
@@ -815,7 +886,7 @@ def test_compare_investigation_snapshots_returns_deterministic_comparison(monkey
 
 
 def test_compare_investigation_snapshots_validates_inputs_and_missing(monkeypatch):
-    client = make_client()
+    client = make_client(history_enabled=True)
 
     res = client.get("/api/investigations/compare?left=1")
     assert res.status_code == 400
@@ -838,7 +909,7 @@ def test_compare_investigation_snapshots_rejects_different_repos_and_sanitizes_e
     right = {"snapshot_id": 2, "repo_owner": "other", "repo_name": "repo", "report": {"repository": {"owner": "other", "repo": "repo"}}}
     monkeypatch.setattr(investigations_api, "get_snapshot", lambda sid: left if sid == 1 else right)
 
-    res = make_client().get("/api/investigations/compare?left=1&right=2")
+    res = make_client(history_enabled=True).get("/api/investigations/compare?left=1&right=2")
     assert res.status_code == 400
     assert res.get_json()["error"] == {
         "code": "different_repositories",
@@ -846,7 +917,7 @@ def test_compare_investigation_snapshots_rejects_different_repos_and_sanitizes_e
     }
 
     monkeypatch.setattr(investigations_api, "get_snapshot", lambda _sid: (_ for _ in ()).throw(RuntimeError("db password=secret")))
-    res = make_client().get("/api/investigations/compare?left=1&right=2")
+    res = make_client(history_enabled=True).get("/api/investigations/compare?left=1&right=2")
     assert res.status_code == 503
     assert res.get_json()["error"] == {
         "code": "history_unavailable",
@@ -875,6 +946,6 @@ def test_compare_endpoint_never_invokes_github_collection(monkeypatch):
     monkeypatch.setattr(investigations_api, "collect_fork_evidence", boom_collect)
     monkeypatch.setattr(investigations_api, "get_snapshot", lambda sid: left if sid == 1 else right)
 
-    res = make_client().get("/api/investigations/compare?left=1&right=2")
+    res = make_client(history_enabled=True).get("/api/investigations/compare?left=1&right=2")
     assert res.status_code == 200
     assert res.get_json()["repository"]["identity"] == "psf/requests"

@@ -53,6 +53,10 @@ class Config:
     DB_PASSWORD = os.getenv("DB_PASSWORD", "")
     DB_NAME = os.getenv("DB_NAME", "digital_archaeologist")
 
+    # Privacy-safe default: public visitors cannot read saved reports or write
+    # new snapshots. Existing DB rows are preserved; enable only for trusted use.
+    ENABLE_INVESTIGATION_HISTORY = os.getenv("ENABLE_INVESTIGATION_HISTORY", "0") == "1"
+
     # RDS TLS: absolute path to the AWS CA bundle (e.g. global-bundle.pem).
     # Empty keeps local non-TLS MySQL connections working.
     DB_SSL_CA = os.getenv("DB_SSL_CA", "").strip()

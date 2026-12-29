@@ -1,4 +1,4 @@
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from app.services.activity_collector import collect_activity_evidence
 from app.services.assessment import build_assessment
@@ -15,6 +15,21 @@ from app.services.snapshot_compare import compare_snapshots
 from app.services.repo_url import parse_github_repo_url
 
 bp = Blueprint("investigations", __name__)
+HISTORY_UNAVAILABLE_MESSAGE = "Saved investigation history is temporarily unavailable."
+
+
+def _history_unavailable_response():
+    return (
+        jsonify(
+            {
+                "error": {
+                    "code": "history_unavailable",
+                    "message": HISTORY_UNAVAILABLE_MESSAGE,
+                }
+            }
+        ),
+        403,
+    )
 
 
 @bp.post("/investigations/validate")
@@ -126,6 +141,13 @@ def create_investigation():
     # Save the full report payload as-is (immutable snapshot). DB-generated
     # metadata is returned separately to avoid circular data.
     response = dict(result)
+    if not current_app.config.get("ENABLE_INVESTIGATION_HISTORY", False):
+        # Privacy-safe default: do not store anonymous visitor reports.
+        response["saved"] = False
+        response["snapshot_id"] = None
+        response["save_warning"] = SAVE_WARNING
+        return jsonify(response), 200
+
     try:
         saved = save_snapshot(repo_ref, result)
     except Exception:
@@ -143,6 +165,8 @@ def create_investigation():
 @bp.get("/investigations")
 def list_investigation_snapshots():
     """List recent saved investigation snapshots (metadata only)."""
+    if not current_app.config.get("ENABLE_INVESTIGATION_HISTORY", False):
+        return _history_unavailable_response()
     owner = request.args.get("owner")
     repo = request.args.get("repo")
     url = request.args.get("url")
@@ -196,6 +220,8 @@ def list_investigation_snapshots():
 @bp.get("/investigations/<int:snapshot_id>")
 def get_investigation_snapshot(snapshot_id: int):
     """Return one immutable saved investigation snapshot (exact stored report)."""
+    if not current_app.config.get("ENABLE_INVESTIGATION_HISTORY", False):
+        return _history_unavailable_response()
     try:
         snapshot = get_snapshot(snapshot_id)
     except Exception:
@@ -231,6 +257,8 @@ def get_investigation_snapshot(snapshot_id: int):
 @bp.get("/investigations/compare")
 def compare_investigation_snapshots():
     """Compare two saved snapshots for the same repository (no GitHub recollection)."""
+    if not current_app.config.get("ENABLE_INVESTIGATION_HISTORY", False):
+        return _history_unavailable_response()
     left_raw = request.args.get("left")
     right_raw = request.args.get("right")
 

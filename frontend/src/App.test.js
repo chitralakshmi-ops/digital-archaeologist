@@ -368,11 +368,11 @@ test("shows saved snapshot save warning and history empty/error states", () => {
       ...REPORT_EVIDENCE,
       saved: false,
       snapshot_id: null,
-      save_warning: "Investigation completed, but the snapshot could not be saved to history.",
+      save_warning: "Investigation completed, but this report was not saved to history. Saved history is temporarily unavailable.",
     },
   }, { view: "workspace" });
   assert.match(warningHtml, /Not saved:/);
-  assert.match(warningHtml, /could not be saved to history/);
+  assert.match(warningHtml, /not saved to history\. Saved history is temporarily unavailable\./);
 
   const emptyHtml = renderWithState("", { status: "idle", data: null, error: null }, {
     view: "workspace",
@@ -385,12 +385,12 @@ test("shows saved snapshot save warning and history empty/error states", () => {
     history: {
       status: "error",
       items: [],
-      error: "Saved investigations aren't available right now. Your current report is still viewable.",
+      error: "Saved investigation history is temporarily unavailable. Your current report is still viewable.",
       internalError: "Saved investigation history could not be loaded.",
     },
   });
   assert.match(errorHtml, /Could not load saved reports/);
-  assert.ok(errorHtml.includes('Saved investigations aren&#x27;t available right now. Your current report is still viewable.'));
+  assert.ok(errorHtml.includes('Saved investigation history is temporarily unavailable. Your current report is still viewable.'));
   assert.match(errorHtml, /Refresh history/);
   assert.doesNotMatch(errorHtml, /Saved investigation history could not be loaded\./);
   assert.doesNotMatch(errorHtml, /history_unavailable|PyMySQL|Traceback|ECONNREFUSED/i);
@@ -415,11 +415,11 @@ test("keeps current investigation report visible when saved history is unavailab
     history: {
       status: "error",
       items: [],
-      error: "Saved investigations aren't available right now. Your current report is still viewable.",
+      error: "Saved investigation history is temporarily unavailable. Your current report is still viewable.",
       internalError: "Saved investigation history could not be loaded.",
     },
   });
-  assert.ok(html.includes('Saved investigations aren&#x27;t available right now. Your current report is still viewable.'));
+  assert.ok(html.includes('Saved investigation history is temporarily unavailable. Your current report is still viewable.'));
   assert.match(html, /Refresh history/);
   assert.match(html, /Latest check/);
   assert.match(html, /Observable evidence snapshot\./);

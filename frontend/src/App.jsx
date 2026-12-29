@@ -138,7 +138,7 @@ export default function App() {
       setHistory({
         status: "error",
         items: [],
-        error: "Saved investigations aren't available right now. Your current report is still viewable.",
+        error: "Saved investigation history is temporarily unavailable. Your current report is still viewable.",
         internalError: internalMessage,
       });
     }
@@ -559,7 +559,7 @@ export default function App() {
                         {investigation.data.saved === false && (
                           <p className="result-note assessment-stale-note">
                             <span className="note-mark">Not saved:</span>{" "}
-                            This report is shown below, but it could not be saved to history right now.
+                            {safeText(investigation.data.save_warning) || "This report is shown below, but it was not saved to history."}
                           </p>
                         )}
                         {investigation.data.saved === true && (

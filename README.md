@@ -86,6 +86,7 @@ Store real values in a root-owned `0600` `EnvironmentFile` for your systemd serv
 | `DB_REQUIRE_SSL` | `1` | Fails DB requests if `DB_SSL_CA` is missing, so TLS cannot be silently skipped. |
 | `DB_CONNECT_TIMEOUT` | `10` | Seconds before a DB connection attempt fails. |
 | `DB_READ_TIMEOUT`, `DB_WRITE_TIMEOUT` | `30` | Seconds before a DB read/write times out. |
+| `ENABLE_INVESTIGATION_HISTORY` | Leave unset (`0`) | Privacy default: history/individual report/compare endpoints return `history_unavailable` (403) and new investigations are not saved, so existing RDS rows stay private. Set to `1` only for trusted/private use. |
 
 ### 2) Build the frontend
 
@@ -141,7 +142,7 @@ server {
 }
 ```
 
-Verify with `curl https://your-domain.example/api/health` (expect `"status": "ok"`), then open the site and run an investigation to confirm RDS snapshot saving and history.
+Verify with `curl https://your-domain.example/api/health` (expect `"status": "ok"`), then open the site and run an investigation to confirm results are returned while saved history stays unavailable.
 
 ## Project structure
 

@@ -17,7 +17,7 @@ from app.services.repo_url import RepoRef, parse_github_repo_url
 SCHEMA_VERSION = 1
 DEFAULT_LIST_LIMIT = 20
 MAX_LIST_LIMIT = 50
-SAVE_WARNING = "Investigation completed, but the snapshot could not be saved to history."
+SAVE_WARNING = "Investigation completed, but this report was not saved to history. Saved history is temporarily unavailable."
 
 
 def _safe_str(value: Any) -> str | None:
