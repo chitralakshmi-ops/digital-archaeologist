@@ -1,5 +1,6 @@
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, jsonify, request
 
+from app import auth
 from app.services.activity_collector import collect_activity_evidence
 from app.services.assessment import build_assessment
 from app.services.collector import collect_core_evidence
@@ -15,21 +16,7 @@ from app.services.snapshot_compare import compare_snapshots
 from app.services.repo_url import parse_github_repo_url
 
 bp = Blueprint("investigations", __name__)
-HISTORY_UNAVAILABLE_MESSAGE = "Saved investigation history is temporarily unavailable."
-
-
-def _history_unavailable_response():
-    return (
-        jsonify(
-            {
-                "error": {
-                    "code": "history_unavailable",
-                    "message": HISTORY_UNAVAILABLE_MESSAGE,
-                }
-            }
-        ),
-        403,
-    )
+SIGN_IN_TO_SAVE_WARNING = "Investigation completed. Sign in to save this report to your history."
 
 
 @bp.post("/investigations/validate")
@@ -82,6 +69,7 @@ def validate_investigation_target():
 
 
 @bp.post("/investigations")
+@auth.csrf_protected
 def create_investigation():
     """Phase 1B Milestone 2: collect raw observable GitHub evidence.
 
@@ -138,18 +126,18 @@ def create_investigation():
     result["partial"] = bool(result["unavailable_sections"])
     result["assessment"] = build_assessment(result)
 
-    # Save the full report payload as-is (immutable snapshot). DB-generated
-    # metadata is returned separately to avoid circular data.
+    # Save the full report payload as-is (immutable snapshot) only for signed-in
+    # users; anonymous visitors still get the complete investigation result.
     response = dict(result)
-    if not current_app.config.get("ENABLE_INVESTIGATION_HISTORY", False):
-        # Privacy-safe default: do not store anonymous visitor reports.
+    user = auth.current_user()
+    if user is None:
         response["saved"] = False
         response["snapshot_id"] = None
-        response["save_warning"] = SAVE_WARNING
+        response["save_warning"] = SIGN_IN_TO_SAVE_WARNING
         return jsonify(response), 200
 
     try:
-        saved = save_snapshot(repo_ref, result)
+        saved = save_snapshot(repo_ref, result, owner_user_id=user["id"])
     except Exception:
         response["saved"] = False
         response["snapshot_id"] = None
@@ -163,10 +151,9 @@ def create_investigation():
 
 
 @bp.get("/investigations")
+@auth.login_required
 def list_investigation_snapshots():
-    """List recent saved investigation snapshots (metadata only)."""
-    if not current_app.config.get("ENABLE_INVESTIGATION_HISTORY", False):
-        return _history_unavailable_response()
+    """List the signed-in user's recent snapshot metadata."""
     owner = request.args.get("owner")
     repo = request.args.get("repo")
     url = request.args.get("url")
@@ -198,7 +185,13 @@ def list_investigation_snapshots():
             )
 
     try:
-        items = list_snapshots(owner=owner, repo=repo, url=url, limit=request.args.get("limit"))
+        items = list_snapshots(
+            owner_user_id=auth.current_user()["id"],
+            owner=owner,
+            repo=repo,
+            url=url,
+            limit=request.args.get("limit"),
+        )
     except Exception:
         # Input validation is handled above; any store/DB/config failure here is
         # returned as a fixed sanitized response (never leak DB details).
@@ -218,12 +211,11 @@ def list_investigation_snapshots():
 
 
 @bp.get("/investigations/<int:snapshot_id>")
+@auth.login_required
 def get_investigation_snapshot(snapshot_id: int):
-    """Return one immutable saved investigation snapshot (exact stored report)."""
-    if not current_app.config.get("ENABLE_INVESTIGATION_HISTORY", False):
-        return _history_unavailable_response()
+    """Return one of the signed-in user's saved snapshots (exact stored report)."""
     try:
-        snapshot = get_snapshot(snapshot_id)
+        snapshot = get_snapshot(snapshot_id, owner_user_id=auth.current_user()["id"])
     except Exception:
         # Never leak DB/config details.
         return (
@@ -255,10 +247,9 @@ def get_investigation_snapshot(snapshot_id: int):
 
 
 @bp.get("/investigations/compare")
+@auth.login_required
 def compare_investigation_snapshots():
-    """Compare two saved snapshots for the same repository (no GitHub recollection)."""
-    if not current_app.config.get("ENABLE_INVESTIGATION_HISTORY", False):
-        return _history_unavailable_response()
+    """Compare two of the signed-in user's snapshots (no GitHub recollection)."""
     left_raw = request.args.get("left")
     right_raw = request.args.get("right")
 
@@ -292,9 +283,10 @@ def compare_investigation_snapshots():
             400,
         )
 
+    owner_id = auth.current_user()["id"]
     try:
-        left = get_snapshot(left_id)
-        right = get_snapshot(right_id)
+        left = get_snapshot(left_id, owner_user_id=owner_id)
+        right = get_snapshot(right_id, owner_user_id=owner_id)
     except Exception:
         return (
             jsonify(

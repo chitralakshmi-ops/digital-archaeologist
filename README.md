@@ -86,7 +86,9 @@ Store real values in a root-owned `0600` `EnvironmentFile` for your systemd serv
 | `DB_REQUIRE_SSL` | `1` | Fails DB requests if `DB_SSL_CA` is missing, so TLS cannot be silently skipped. |
 | `DB_CONNECT_TIMEOUT` | `10` | Seconds before a DB connection attempt fails. |
 | `DB_READ_TIMEOUT`, `DB_WRITE_TIMEOUT` | `30` | Seconds before a DB read/write times out. |
-| `ENABLE_INVESTIGATION_HISTORY` | Leave unset (`0`) | Privacy default: history/individual report/compare endpoints return `history_unavailable` (403) and new investigations are not saved, so existing RDS rows stay private. Set to `1` only for trusted/private use. |
+| `SECRET_KEY` | Strong random secret (e.g. `python -c "import secrets; print(secrets.token_hex(32))"`) | Required in production; signs the HttpOnly session cookie. Never commit it or rotate it casually (rotation signs users out). |
+| `SESSION_COOKIE_SECURE` | `1` | Sends the session cookie only over HTTPS in production. |
+| `ENABLE_INVESTIGATION_HISTORY` | Leave unset (`0`) | Legacy flag, now ignored: saved history requires login and is scoped to the signed-in user's `owner_user_id`, so setting it to `1` cannot expose shared reports. |
 
 ### 2) Build the frontend
 
@@ -98,7 +100,9 @@ npm run build
 ```
 Deploy the generated `frontend/dist` directory (for example to `/var/www/digital-archaeologist/dist`). If your frontend and backend use different origins, run `VITE_API_BASE_URL=https://your-domain.example npm run build` instead and set `CORS_ORIGINS` to that exact origin.
 
-### 3) Set up the backend and apply the migration once
+### 3) Set up the backend and apply the migrations once
+
+Take an RDS snapshot first. Then:
 
 ```bash
 cd backend
@@ -106,9 +110,19 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 # With DB_* and DB_SSL_CA exported (or provided by the service EnvironmentFile):
-python -c "from app.db import init_db; init_db()"
+python -c "from app.db import init_db_migrations; init_db_migrations()"
 ```
-The migration creates the snapshot table if it does not exist; it is safe to run once during deployment and never alters or deletes existing rows.
+Migrations 001 and 002 create the snapshot table, add the `users` table, and add a nullable `owner_user_id` column plus an index. They never delete or rewrite existing report JSON.
+
+Create the admin account (`chitra_admin`) and assign all existing ownerless reports to it:
+
+```bash
+# Prefer the secure prompt (no password in shell history or source code):
+python scripts/create_admin.py
+# Or provide it via environment for automation:
+# ADMIN_PASSWORD='<your-strong-password>' python scripts/create_admin.py
+```
+The script hashes the password with scrypt and updates only `owner_user_id IS NULL` rows, so all existing reports are preserved.
 
 ### 4) Start Flask with Gunicorn
 

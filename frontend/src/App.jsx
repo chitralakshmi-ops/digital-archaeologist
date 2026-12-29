@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import AssessmentView from "./components/AssessmentView.jsx";
+import AuthPanel from "./components/AuthPanel.jsx";
 import { investigationTarget, isSameInvestigationTarget, normalizeGithubRepoIdentity, safeText } from "./components/assessmentData.js";
 import {
   ApiError,
@@ -7,7 +8,10 @@ import {
   createInvestigation,
   getHealth,
   getInvestigationSnapshot,
+  getMe,
   listInvestigations,
+  logout,
+  setCsrfToken,
   validateRepoUrl,
 } from "./services/api.js";
 
@@ -119,6 +123,8 @@ export default function App() {
   const [compareSelection, setCompareSelection] = useState({ leftId: "", rightId: "" });
   const [comparison, setComparison] = useState({ status: "idle", data: null, error: null });
   const [view, setView] = useState("landing");
+  // Session state is loaded from /api/auth/me on mount; never stored in localStorage.
+  const [auth, setAuth] = useState({ status: "loading", user: null, csrf_token: "" });
   // Tracks normalized repository identities with an in-progress investigation
   // and ensures only the latest request updates the visible report state.
   const inFlightInvestigationsRef = useRef({ keys: new Set(), latestRequestId: 0 });
@@ -126,13 +132,25 @@ export default function App() {
     investigation.status === "loading" &&
     inFlightInvestigationsRef.current.keys.has(normalizedInvestigationKey(url));
 
-  async function loadHistory() {
+  function handleSessionExpired() {
+    setCsrfToken("");
+    setAuth({ status: "ok", user: null, csrf_token: "" });
+  }
+
+  async function loadHistory(isAuthenticated = Boolean(auth.user)) {
+    if (!isAuthenticated) {
+      setHistory({ status: "idle", items: [], error: null });
+      return;
+    }
     setHistory((prev) => ({ ...prev, status: "loading", error: null }));
     try {
       const data = await listInvestigations({ limit: 20 });
       const items = Array.isArray(data?.items) ? data.items : [];
       setHistory({ status: "ok", items, error: null });
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        handleSessionExpired();
+      }
       // Keep the real error for internal/debug state, but show a friendly message in the UI.
       const internalMessage = err instanceof ApiError ? err.message : "Could not load saved investigations.";
       setHistory({
@@ -154,11 +172,45 @@ export default function App() {
       .catch((err) => {
         if (active) setHealth({ status: "error", data: null, error: err.message });
       });
-    loadHistory();
+    getMe()
+      .then((data) => {
+        if (!active) return;
+        const signedIn = Boolean(data?.authenticated && data?.user);
+        setCsrfToken(data?.csrf_token || "");
+        setAuth({ status: "ok", user: signedIn ? data.user : null, csrf_token: data?.csrf_token || "" });
+        loadHistory(signedIn);
+      })
+      .catch(() => {
+        if (active) {
+          setAuth({ status: "ok", user: null, csrf_token: "" });
+          setHistory({ status: "idle", items: [], error: null });
+        }
+      });
     return () => {
       active = false;
     };
   }, []);
+
+  function handleAuthenticated(data) {
+    setCsrfToken(data?.csrf_token || "");
+    setAuth({ status: "ok", user: data?.user || null, csrf_token: data?.csrf_token || "" });
+    setOpenedSnapshot({ status: "idle", data: null, error: null, snapshotId: null });
+    setComparison({ status: "idle", data: null, error: null });
+    loadHistory(true);
+  }
+
+  async function handleLogout() {
+    try {
+      await logout();
+    } catch {
+      // Even if the request fails, clear local session state.
+    }
+    handleSessionExpired();
+    setHistory({ status: "idle", items: [], error: null });
+    setOpenedSnapshot({ status: "idle", data: null, error: null, snapshotId: null });
+    setComparison({ status: "idle", data: null, error: null });
+    setCompareSelection({ leftId: "", rightId: "" });
+  }
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -217,6 +269,9 @@ export default function App() {
       const data = await getInvestigationSnapshot(snapshotId);
       setOpenedSnapshot({ status: "ok", data, error: null, snapshotId });
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        handleSessionExpired();
+      }
       const message =
         err instanceof ApiError ? err.message : "Could not load the saved investigation.";
       setOpenedSnapshot({ status: "error", data: null, error: message, snapshotId });
@@ -266,6 +321,9 @@ export default function App() {
       const data = await compareInvestigationSnapshots(compareSelection.leftId, compareSelection.rightId);
       setComparison({ status: "ok", data, error: null });
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        handleSessionExpired();
+      }
       const message = err instanceof ApiError ? err.message : "Could not compare the selected snapshots.";
       setComparison({ status: "error", data: null, error: message });
     }
@@ -310,6 +368,18 @@ export default function App() {
                 A quiet investigation desk for inactive repositories. Read what can still be
                 observed, keep evidence separate from assumptions, and avoid guessing why work stopped.
               </p>
+              <div className="auth-status">
+                {auth.user ? (
+                  <>
+                    <span>Signed in as <code>{safeText(auth.user.username)}</code></span>
+                    <button type="button" className="auth-link" onClick={handleLogout} disabled={auth.status === "loading"}>
+                      Sign out
+                    </button>
+                  </>
+                ) : (
+                  <span>Sign in to save and view your own investigations.</span>
+                )}
+              </div>
             </div>
             {view === "workspace" ? (
               <button type="button" className="btn-primary btn-secondary workspace-back" onClick={() => setView("landing")}>
@@ -453,17 +523,21 @@ export default function App() {
                     Open case archive
                   </button>
                   <p className="archive-meta">
-                    {history.status === "ok"
-                      ? `${history.items.length} saved report${history.items.length === 1 ? "" : "s"} available`
-                      : history.status === "loading"
-                        ? "Loading saved reports..."
-                        : "Saved reports can be opened from the workspace."}
+                    {!auth.user && auth.status !== "loading"
+                      ? "Sign in to save reports and open your archive."
+                      : history.status === "ok"
+                        ? `${history.items.length} saved report${history.items.length === 1 ? "" : "s"} available`
+                        : history.status === "loading"
+                          ? "Loading saved reports..."
+                          : "Saved reports can be opened from the workspace."}
                   </p>
                 </div>
 
+                {!auth.user && auth.status !== "loading" && <AuthPanel onAuthenticated={handleAuthenticated} />}
+
                 <div className="archive-preview">
                   <p className="archive-preview-label">Recent saved reports</p>
-                  {history.status === "ok" && history.items.length > 0 ? (
+                  {auth.user && history.status === "ok" && history.items.length > 0 ? (
                     <ul className="archive-preview-list">
                       {history.items.slice(0, 3).map((item) => (
                         <li key={String(item?.snapshot_id)} className="archive-preview-item">
@@ -474,9 +548,11 @@ export default function App() {
                     </ul>
                   ) : (
                     <p className="archive-preview-empty">
-                      {history.status === "loading"
-                        ? "Checking the archive..."
-                        : "No saved reports yet. Your first investigation can create one."}
+                      {!auth.user && auth.status !== "loading"
+                        ? "Sign in to see your saved reports."
+                        : history.status === "loading"
+                          ? "Checking the archive..."
+                          : "No saved reports yet. Your first investigation can create one."}
                     </p>
                   )}
                 </div>
@@ -591,18 +667,30 @@ export default function App() {
                       </p>
                     </div>
                     <div className="history-actions">
-                    <button
-                      type="button"
-                      className="btn-primary btn-secondary"
-                      onClick={loadHistory}
-                      disabled={history.status === "loading"}
-                    >
-                      {history.status === "loading" ? "Refreshing..." : "Refresh history"}
-                    </button>
+                    {auth.user && (
+                      <button
+                        type="button"
+                        className="btn-primary btn-secondary"
+                        onClick={() => loadHistory(true)}
+                        disabled={history.status === "loading"}
+                      >
+                        {history.status === "loading" ? "Refreshing..." : "Refresh history"}
+                      </button>
+                    )}
                     </div>
                   </div>
 
                   <div className="result-area" aria-live="polite">
+                    {!auth.user ? (
+                      <div className="auth-gate">
+                        <p className="panel-note">
+                          Sign in to save investigations, open your own saved reports, and compare them.
+                          Anonymous investigations still work without an account.
+                        </p>
+                        {auth.status !== "loading" && <AuthPanel onAuthenticated={handleAuthenticated} />}
+                      </div>
+                    ) : (
+                      <>
                     {history.status === "loading" && (
                       <div className="placeholder">
                         <p className="placeholder-label">Loading saved reports</p>
@@ -838,6 +926,8 @@ export default function App() {
                           })}
                         </ul>
                       </div>
+                    )}
+                      </>
                     )}
                   </div>
                 </div>

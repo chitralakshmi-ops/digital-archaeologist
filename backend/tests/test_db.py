@@ -271,3 +271,29 @@ def test_initial_migration_contains_immutable_snapshot_table():
     assert "drop table" not in lowered
     assert "update investigation_snapshots" not in lowered
     assert "delete from investigation_snapshots" not in lowered
+
+
+def test_init_db_migrations_executes_both_migrations_additively():
+    conn = FakeConnection()
+
+    executed = db_module.init_db_migrations(connection=conn)
+
+    assert len(executed) == 4  # 001 (1 statement) + 002 (3 statements)
+    assert conn.cursor_obj.executed == executed
+    assert conn.committed is True
+    assert conn.rolled_back is False
+    lowered = "\n".join(executed).lower()
+    assert "create table if not exists users" in lowered
+    assert "add column owner_user_id bigint unsigned null" in lowered
+    assert "add index idx_owner_created" in lowered
+    assert "snapshot_json" in lowered
+    assert "drop table" not in lowered
+    assert "delete from" not in lowered
+
+
+def test_ownership_migration_never_rewrites_existing_reports():
+    sql = db_module.OWNERSHIP_MIGRATION.read_text(encoding="utf-8").lower()
+    assert "create table if not exists users" in sql
+    assert "owner_user_id" in sql
+    assert "update investigation_snapshots" not in sql
+    assert "delete from investigation_snapshots" not in sql

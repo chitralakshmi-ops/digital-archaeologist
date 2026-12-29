@@ -53,9 +53,14 @@ class Config:
     DB_PASSWORD = os.getenv("DB_PASSWORD", "")
     DB_NAME = os.getenv("DB_NAME", "digital_archaeologist")
 
-    # Privacy-safe default: public visitors cannot read saved reports or write
-    # new snapshots. Existing DB rows are preserved; enable only for trusted use.
-    ENABLE_INVESTIGATION_HISTORY = os.getenv("ENABLE_INVESTIGATION_HISTORY", "0") == "1"
+    # Authentication: SECRET_KEY signs the session cookie. Production must set a
+    # strong random value; local DEBUG mode may use an ephemeral development key.
+    SECRET_KEY = os.getenv("SECRET_KEY", "").strip()
+    SESSION_COOKIE_NAME = "da_session"
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SAMESITE = "Lax"
+    SESSION_COOKIE_SECURE = os.getenv("SESSION_COOKIE_SECURE", "0") == "1"
+    PERMANENT_SESSION_LIFETIME = 7 * 24 * 60 * 60  # 7 days, in seconds
 
     # RDS TLS: absolute path to the AWS CA bundle (e.g. global-bundle.pem).
     # Empty keeps local non-TLS MySQL connections working.

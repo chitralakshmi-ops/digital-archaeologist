@@ -65,15 +65,35 @@ class ApiError extends Error {
   }
 }
 
+// Session CSRF token returned by /api/auth/*; sent on state-changing requests.
+let csrfToken = "";
+
+export function setCsrfToken(value) {
+  csrfToken = typeof value === "string" ? value : "";
+}
+
+export function getCsrfToken() {
+  return csrfToken;
+}
+
+function isStateChanging(method) {
+  return ["POST", "PUT", "PATCH", "DELETE"].includes(String(method || "GET").toUpperCase());
+}
+
 async function request(path, options = {}) {
+  const method = options.method;
+  const headers = {
+    "Content-Type": "application/json",
+    ...(csrfToken && isStateChanging(method) ? { "X-CSRF-Token": csrfToken } : {}),
+    ...(options.headers || {}),
+  };
   let response;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
-      headers: {
-        "Content-Type": "application/json",
-        ...(options.headers || {}),
-      },
       ...options,
+      headers,
+      // Send the Flask session cookie (same-origin /api proxy in production).
+      credentials: "include",
     });
   } catch (err) {
     throw new ApiError(
@@ -85,13 +105,44 @@ async function request(path, options = {}) {
   const contentType = response.headers.get("content-type") || "";
   const body = contentType.includes("application/json") ? await response.json() : await response.text();
 
+  if (body && typeof body === "object" && typeof body.csrf_token === "string") {
+    setCsrfToken(body.csrf_token);
+  }
+
   if (!response.ok) {
+    if (response.status === 401) setCsrfToken("");
     const message = body?.error?.message || `Request failed with status ${response.status}.`;
     const code = body?.error?.code || "http_error";
     throw new ApiError(message, { status: response.status, code, details: body });
   }
 
   return body;
+}
+
+export async function getMe() {
+  return request("/api/auth/me");
+}
+
+export async function register(username, password) {
+  return request("/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify({ username, password }),
+  });
+}
+
+export async function login(username, password) {
+  return request("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ username, password }),
+  });
+}
+
+export async function logout() {
+  try {
+    return await request("/api/auth/logout", { method: "POST" });
+  } finally {
+    setCsrfToken("");
+  }
 }
 
 export async function getHealth() {

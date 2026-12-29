@@ -6,9 +6,15 @@ import {
   ApiError,
   compareInvestigationSnapshots,
   createInvestigation,
+  getCsrfToken,
   getHealth,
   getInvestigationSnapshot,
+  getMe,
   listInvestigations,
+  login,
+  logout,
+  register,
+  setCsrfToken,
   validateRepoUrl,
 } from "./api.js";
 
@@ -123,4 +129,57 @@ test("compareInvestigationSnapshots requests compare endpoint with left/right id
   const [calledUrl, options] = fakeFetch.mock.calls[0].arguments;
   assert.equal(calledUrl, `${API_BASE_URL}/api/investigations/compare?left=3&right=9`);
   assert.equal(options.method, undefined);
+});
+
+test("all requests send the session cookie and authentication calls manage the CSRF token", async (t) => {
+  setCsrfToken("");
+  const fakeFetch = t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (String(url).endsWith("/api/auth/me")) {
+      return jsonResponse({ authenticated: false, user: null, csrf_token: "" });
+    }
+    if (String(url).endsWith("/api/auth/register")) {
+      return jsonResponse({ user: { id: 5, username: "alice", is_admin: false }, csrf_token: "token-1" }, { status: 201 });
+    }
+    if (String(url).endsWith("/api/auth/logout")) {
+      return jsonResponse({ ok: true });
+    }
+    return jsonResponse({ items: [] });
+  });
+
+  await getMe();
+  await register("alice", "correct-horse-battery");
+  assert.equal(getCsrfToken(), "token-1");
+
+  await listInvestigations();
+  await logout();
+  assert.equal(getCsrfToken(), "");
+
+  for (const call of fakeFetch.mock.calls) {
+    assert.equal(call.arguments[1].credentials, "include");
+  }
+
+  const registerCall = fakeFetch.mock.calls[1];
+  assert.equal(registerCall.arguments[1].method, "POST");
+  assert.deepEqual(JSON.parse(registerCall.arguments[1].body), { username: "alice", password: "correct-horse-battery" });
+
+  const listCall = fakeFetch.mock.calls[2];
+  assert.equal(listCall.arguments[1].headers["X-CSRF-Token"], undefined, "GET requests do not need the CSRF header");
+
+  const logoutCall = fakeFetch.mock.calls[3];
+  assert.equal(logoutCall.arguments[1].headers["X-CSRF-Token"], "token-1");
+});
+
+test("login sends credentials and a 401 clears the CSRF token", async (t) => {
+  setCsrfToken("token-1");
+  const fakeFetch = t.mock.method(globalThis, "fetch", async () =>
+    jsonResponse({ error: { code: "invalid_credentials", message: "Invalid username or password." } }, { status: 401, ok: false })
+  );
+
+  await assert.rejects(
+    () => login("alice", "wrong-password-here"),
+    (error) => error instanceof ApiError && error.status === 401 && error.code === "invalid_credentials"
+  );
+  assert.equal(getCsrfToken(), "");
+  assert.deepEqual(JSON.parse(fakeFetch.mock.calls[0].arguments[1].body), { username: "alice", password: "wrong-password-here" });
+  setCsrfToken("");
 });

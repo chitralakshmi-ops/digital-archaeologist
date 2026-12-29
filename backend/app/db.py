@@ -25,6 +25,7 @@ from app.config import Config
 
 MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "db" / "migrations"
 INITIAL_MIGRATION = MIGRATIONS_DIR / "001_create_investigation_snapshots.sql"
+OWNERSHIP_MIGRATION = MIGRATIONS_DIR / "002_add_users_and_ownership.sql"
 
 
 def _require_pymysql():
@@ -217,6 +218,32 @@ def init_db(*, connection=None, migration_path: Path = INITIAL_MIGRATION) -> lis
                 cursor.execute(statement)
         conn.commit()
         return statements
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        if owns_connection:
+            conn.close()
+
+
+def init_db_migrations(*, connection=None) -> list[str]:
+    """Apply the initial and user-ownership migrations in order, once.
+
+    Never drops tables or deletes snapshot rows. Use explicitly during setup.
+    """
+    owns_connection = connection is None
+    conn = connection or get_connection()
+    try:
+        executed: list[str] = []
+        for path in (INITIAL_MIGRATION, OWNERSHIP_MIGRATION):
+            sql = Path(path).read_text(encoding="utf-8")
+            statements = _split_sql_statements(sql)
+            with conn.cursor() as cursor:
+                for statement in statements:
+                    cursor.execute(statement)
+            executed.extend(statements)
+        conn.commit()
+        return executed
     except Exception:
         conn.rollback()
         raise

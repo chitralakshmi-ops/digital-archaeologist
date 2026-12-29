@@ -17,7 +17,19 @@ from app.services.repo_url import RepoRef, parse_github_repo_url
 SCHEMA_VERSION = 1
 DEFAULT_LIST_LIMIT = 20
 MAX_LIST_LIMIT = 50
-SAVE_WARNING = "Investigation completed, but this report was not saved to history. Saved history is temporarily unavailable."
+SAVE_WARNING = "Investigation completed, but this report was not saved to your history."
+
+
+def _require_owner(owner_user_id: Any) -> int:
+    if isinstance(owner_user_id, bool):
+        raise ValueError("owner_user_id is required.")
+    try:
+        value = int(owner_user_id)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("owner_user_id is required.") from exc
+    if value < 1:
+        raise ValueError("owner_user_id is required.")
+    return value
 
 
 def _safe_str(value: Any) -> str | None:
@@ -74,12 +86,19 @@ def _metadata_from_report(repo_ref: RepoRef, report: dict[str, Any]) -> dict[str
     }
 
 
-def save_snapshot(repo_ref: RepoRef, report: dict[str, Any], *, connection=None) -> dict[str, Any]:
-    """Insert an immutable snapshot and return DB-generated metadata.
+def save_snapshot(
+    repo_ref: RepoRef,
+    report: dict[str, Any],
+    *,
+    owner_user_id: Any,
+    connection=None,
+) -> dict[str, Any]:
+    """Insert an immutable snapshot owned by one user and return DB metadata.
 
     The full report payload is stored as JSON before any DB metadata is added
     to the API response.
     """
+    owner_id = _require_owner(owner_user_id)
     metadata = _metadata_from_report(repo_ref, report)
     payload = json.dumps(report, ensure_ascii=False, separators=(",", ":"))
 
@@ -90,13 +109,15 @@ def save_snapshot(repo_ref: RepoRef, report: dict[str, Any], *, connection=None)
             cursor.execute(
                 """
                 INSERT INTO investigation_snapshots (
+                    owner_user_id,
                     repo_owner, repo_name, repo_url,
                     target_owner, target_repo, default_branch,
                     repository_archived, repository_disabled, repository_pushed_at,
                     source_collected_at, partial, schema_version, snapshot_json
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
+                    owner_id,
                     metadata["repo_owner"],
                     metadata["repo_name"],
                     metadata["repo_url"],
@@ -151,21 +172,24 @@ def _coerce_limit(value: Any) -> int:
 
 def list_snapshots(
     *,
+    owner_user_id: Any,
     owner: Any = None,
     repo: Any = None,
     url: Any = None,
     limit: Any = None,
     connection=None,
 ) -> list[dict[str, Any]]:
-    """List recent snapshot metadata (no full JSON payload)."""
+    """List one user's recent snapshot metadata (no full JSON payload)."""
+    owner_id = _require_owner(owner_user_id)
     normalized_limit = _coerce_limit(limit)
     repo_identity = _normalize_repo_identity(owner=owner, repo=repo, url=url)
 
-    where = ""
-    params: list[Any] = []
+    conditions = ["owner_user_id = %s"]
+    params: list[Any] = [owner_id]
     if repo_identity is not None:
-        where = "WHERE repo_owner = %s AND repo_name = %s"
+        conditions.extend(["repo_owner = %s", "repo_name = %s"])
         params.extend([repo_identity[0], repo_identity[1]])
+    where = "WHERE " + " AND ".join(conditions)
 
     sql = f"""
         SELECT
@@ -214,8 +238,9 @@ def list_snapshots(
     return items
 
 
-def get_snapshot(snapshot_id: Any, *, connection=None) -> dict[str, Any] | None:
-    """Return stored metadata + exact saved report payload."""
+def get_snapshot(snapshot_id: Any, *, owner_user_id: Any, connection=None) -> dict[str, Any] | None:
+    """Return one user's stored metadata + exact saved report payload."""
+    owner_id = _require_owner(owner_user_id)
     try:
         snapshot_id_int = int(snapshot_id)
     except (TypeError, ValueError):
@@ -235,10 +260,10 @@ def get_snapshot(snapshot_id: Any, *, connection=None) -> dict[str, Any] | None:
                     repository_archived, repository_disabled, repository_pushed_at,
                     source_collected_at, partial, schema_version, snapshot_json
                 FROM investigation_snapshots
-                WHERE id = %s
+                WHERE id = %s AND owner_user_id = %s
                 LIMIT 1
                 """,
-                (snapshot_id_int,),
+                (snapshot_id_int, owner_id),
             )
             row = cursor.fetchone()
     finally:

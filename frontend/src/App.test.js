@@ -100,6 +100,8 @@ const HISTORY_ITEMS = [
   },
 ];
 
+const AUTH_STATE = { status: "ok", user: { id: 7, username: "test_user", is_admin: false }, csrf_token: "test-csrf-token" };
+
 /** Render App once with injected hook state. This verifies conditional rendering
  * only; it is NOT real browser interaction or event-driven state testing.
  */
@@ -109,6 +111,7 @@ function renderWithState(url, investigation, options = {}) {
   const compareSelection = options.compareSelection || { leftId: "", rightId: "" };
   const comparison = options.comparison || { status: "idle", data: null, error: null };
   const view = options.view || "landing";
+  const auth = options.auth || AUTH_STATE;
   const states = [
     { status: "ok", data: { service: "digital-archaeologist-api" }, error: null },
     url,
@@ -119,6 +122,7 @@ function renderWithState(url, investigation, options = {}) {
     compareSelection,
     comparison,
     view,
+    auth,
   ];
   let index = 0;
   runtime.override = {
@@ -145,6 +149,7 @@ function renderInteractive(initialStates, options = {}) {
   let stateIndex = 0;
   let refIndex = 0;
   let tree;
+  let effects = null;
 
   function setAt(i, value) {
     const next = typeof value === "function" ? value(states[i]) : value;
@@ -156,6 +161,7 @@ function renderInteractive(initialStates, options = {}) {
   function render() {
     stateIndex = 0;
     refIndex = 0;
+    const collected = [];
     runtime.override = {
       useState: () => {
         const i = stateIndex++;
@@ -166,17 +172,23 @@ function renderInteractive(initialStates, options = {}) {
         if (!refs[i]) refs[i] = { current: initialValue };
         return refs[i];
       },
-      useEffect: () => {},
+      useEffect: (effect) => { collected.push(effect); },
     };
     try {
       tree = App();
     } finally {
       runtime.override = null;
     }
+    if (effects === null) effects = collected;
   }
 
   render();
-  return { getTree: () => tree, getStates: () => states, getRefs: () => refs };
+  return {
+    getTree: () => tree,
+    getStates: () => states,
+    getRefs: () => refs,
+    runInitialEffects: () => effects.forEach((effect) => effect()),
+  };
 }
 
 function walkElements(node, visit) {
@@ -223,6 +235,7 @@ function baseCompareStates(overrides = {}) {
     { leftId: "", rightId: "" }, // compareSelection
     { status: "idle", data: null, error: null }, // comparison
     "workspace", // view
+    AUTH_STATE, // auth
   ];
   return base.map((value, index) => (Object.prototype.hasOwnProperty.call(overrides, index) ? overrides[index] : value));
 }
@@ -438,6 +451,7 @@ function investigationStates(url = "", investigation = { status: "idle", data: n
     { leftId: "", rightId: "" }, // compareSelection
     { status: "idle", data: null, error: null }, // comparison
     "landing", // view
+    AUTH_STATE, // auth
   ];
 }
 
@@ -905,4 +919,64 @@ test("shows clear error when saved snapshot response has missing or malformed re
   });
   assert.match(malformedReportHtml, /Saved report unavailable/);
   assert.match(malformedReportHtml, /This saved report could not be shown because its saved data is missing or invalid\./);
+});
+
+test("anonymous visitors see the sign-in form and no private saved reports", () => {
+  const anonymousAuth = { status: "ok", user: null, csrf_token: "" };
+  const landingHtml = renderWithState("", { status: "idle", data: null, error: null }, { auth: anonymousAuth });
+  assert.match(landingHtml, /Sign in to save and view your own investigations/);
+  assert.match(landingHtml, /Sign in to your account/);
+  assert.match(landingHtml, /Sign in to see your saved reports/);
+  assert.doesNotMatch(landingHtml, /archive-preview-item|Saved 2\/1\/2024/);
+
+  const workspaceHtml = renderWithState("", { status: "idle", data: null, error: null }, {
+    view: "workspace",
+    auth: anonymousAuth,
+    history: { status: "ok", items: HISTORY_ITEMS, error: null },
+  });
+  assert.match(workspaceHtml, /Sign in to save investigations/);
+  assert.doesNotMatch(workspaceHtml, /Refresh history/);
+  assert.doesNotMatch(workspaceHtml, /Compare saved reports/);
+  assert.doesNotMatch(workspaceHtml, /Open report/);
+});
+
+test("signed-in users see their username and can sign out", async (t) => {
+  const fetchMock = t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (String(url).endsWith("/api/auth/logout")) {
+      assert.equal(options.method, "POST");
+      assert.equal(options.headers["X-CSRF-Token"], "test-csrf-token");
+      return mockJsonResponse({ ok: true });
+    }
+    return mockJsonResponse({ items: [] });
+  });
+
+  const states = [...investigationStates("https://github.com/psf/requests")];
+  states[8] = "workspace";
+  const view = renderInteractive(states);
+  assert.match(renderToStaticMarkup(view.getTree()), /Signed in as <code>test_user<\/code>/);
+  assert.match(renderToStaticMarkup(view.getTree()), /Refresh history/);
+
+  const signOut = findElement(view.getTree(), (el) => el.type === "button" && String(el.props?.children || "") === "Sign out");
+  assert.ok(signOut, "expected Sign out button");
+  await signOut.props.onClick();
+
+  assert.equal(view.getStates()[9].user, null);
+  assert.deepEqual(view.getStates()[4], { status: "idle", items: [], error: null });
+  assert.equal(fetchMock.mock.callCount(), 1);
+  assert.match(renderToStaticMarkup(view.getTree()), /Sign in to save and view your own investigations/);
+});
+
+test("session is loaded from /api/auth/me on mount and history is only requested when signed in", async (t) => {
+  const anonymousFetch = t.mock.method(globalThis, "fetch", async (url) => {
+    if (String(url).endsWith("/api/health")) return mockJsonResponse({ status: "ok" });
+    if (String(url).endsWith("/api/auth/me")) return mockJsonResponse({ authenticated: false, user: null, csrf_token: "" });
+    throw new Error(`unexpected request: ${url}`);
+  });
+
+  const anonymous = renderInteractive(investigationStates(""));
+  anonymous.runInitialEffects();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(anonymous.getStates()[9].user, null);
+  assert.equal(anonymous.getStates()[4].status, "idle");
+  assert.deepEqual(anonymousFetch.mock.calls.map((c) => String(c.arguments[0]).split("/api/")[1]), ["health", "auth/me"]);
 });

@@ -1,6 +1,9 @@
+import secrets
+
 from flask import Flask, jsonify
 from flask_cors import CORS
 
+from . import auth
 from .config import Config
 from .services.github_client import (
     GitHubClientError,
@@ -66,23 +69,38 @@ def create_app(config_class: type[Config] = Config) -> Flask:
     app = Flask(__name__)
     app.config.from_object(config_class)
 
+    secret_key = config_class.SECRET_KEY
+    if not secret_key:
+        if config_class.DEBUG:
+            # Ephemeral key for local debugging only (sessions reset on restart).
+            secret_key = secrets.token_hex(32)
+        else:
+            raise ValueError("SECRET_KEY must be set in the environment for session security.")
+    app.secret_key = secret_key
+
     CORS(
         app,
         resources={
             r"/api/*": {
                 "origins": config_class.cors_origins(),
                 "methods": ["GET", "POST", "OPTIONS"],
-                "allow_headers": ["Content-Type"],
-                "supports_credentials": False,
+                "allow_headers": ["Content-Type", auth.CSRF_HEADER],
+                "supports_credentials": True,
             }
         },
     )
 
+    from .api.auth import bp as auth_bp
     from .api.health import bp as health_bp
     from .api.investigations import bp as investigations_bp
 
+    app.register_blueprint(auth_bp, url_prefix="/api")
     app.register_blueprint(health_bp, url_prefix="/api")
     app.register_blueprint(investigations_bp, url_prefix="/api")
+
+    @app.before_request
+    def load_session_user():
+        auth.load_current_user()
 
     @app.errorhandler(GitHubClientError)
     def handle_github_client_error(error):
